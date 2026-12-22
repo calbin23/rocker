@@ -119,6 +119,17 @@
     loading = estimating = false;
   }
 
+  /** An earlier decision of this line, without values that would have to be estimated. */
+  async function peek(at: number, signal: AbortSignal): Promise<View> {
+    const [state, cards] = [edition, board.join('')];
+    const old = live ? undefined : recall(state, at, cards);
+    if (old) return old;
+    const answer = await api.view(name, at, cards, 0, signal);
+    signal.throwIfAborted();
+    if (answer.steps === details?.steps) remember(state, cards, answer);
+    return answer;
+  }
+
   let refresh = $state(0);
   $effect(() => {
     if (!live) return;
@@ -338,6 +349,7 @@
     ontake={take}
     onback={(to) => place(to, board)}
     ondeal={(street) => deal(street, null)}
+    onpeek={peek}
   />
 
   <div class="main">

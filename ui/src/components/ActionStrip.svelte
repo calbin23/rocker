@@ -6,6 +6,7 @@
   import { capital, decimal } from '../lib/format';
   import type { Offer, View } from '../lib/types';
   import Cards from './Cards.svelte';
+  import DecisionPreview from './DecisionPreview.svelte';
 
   interface Props {
     view: View;
@@ -15,9 +16,11 @@
     onback: (node: number) => void;
     /** Change the cards of a street. */
     ondeal: (street: number) => void;
+    /** The view of an earlier decision on this line. */
+    onpeek: (node: number, signal: AbortSignal) => Promise<View>;
   }
 
-  let { view, given, ontake, onback, ondeal }: Props = $props();
+  let { view, given, ontake, onback, ondeal, onpeek }: Props = $props();
 
   type Item =
     | { type: 'street'; street: number; cards: string[]; fixed: boolean }
@@ -59,6 +62,18 @@
     return list;
   });
 
+  /** The earlier decision whose name is pointed at. */
+  let pointed = $state.raw<{ node: number; anchor: DOMRect } | null>(null);
+  const peeked = $derived(view.history.find((s) => s.node === pointed?.node));
+  // Going back past it with the keyboard is not followed by leaving it with the mouse.
+  $effect(() => {
+    if (pointed && !peeked) pointed = null;
+  });
+
+  function point(node: number, name: HTMLElement) {
+    pointed = { node, anchor: name.parentElement!.getBoundingClientRect() };
+  }
+
   let strip: HTMLElement;
   // Keep the current decision in sight.
   $effect(() => {
@@ -67,7 +82,9 @@
   });
 </script>
 
-<section class="strip" aria-label="Hand so far" bind:this={strip}>
+<svelte:window onscroll={() => (pointed = null)} onkeydown={(e) => e.key === 'Escape' && (pointed = null)} />
+
+<section class="strip" aria-label="Hand so far" bind:this={strip} onscroll={() => (pointed = null)}>
   {#each items as item, i (i)}
     {#if item.type === 'street'}
       <div class="item street">
@@ -85,8 +102,15 @@
           type="button"
           class="who"
           disabled={current}
-          title={current ? undefined : 'Go back to this decision'}
-          onclick={() => onback(item.node)}
+          aria-label={current ? undefined : `${item.name}: go back to this decision`}
+          onmouseenter={(e) => !current && point(item.node, e.currentTarget)}
+          onmouseleave={() => (pointed = null)}
+          onfocus={(e) => e.currentTarget.matches(':focus-visible') && point(item.node, e.currentTarget)}
+          onblur={() => (pointed = null)}
+          onclick={() => {
+            pointed = null;
+            onback(item.node);
+          }}
         >
           <span>{item.name}</span><span class="muted nums">{decimal(item.stack)}</span>
         </button>
@@ -111,6 +135,15 @@
     {/if}
   {/each}
 </section>
+
+{#if pointed && peeked}
+  <DecisionPreview
+    step={peeked}
+    name={view.seats[peeked.player].name}
+    anchor={pointed.anchor}
+    load={onpeek}
+  />
+{/if}
 
 <style>
   .strip {

@@ -47,7 +47,8 @@ roker serve                        # then open http://localhost:8118
   solves. These can be continued, tested, renamed, reduced to their strategies or deleted.
 - **Study** goes through a solve action by action. The grid shows strategies, ranges, values or
   equities; next to it are single combinations, made hands and draws, and comparisons of all flops
-  or next cards. Any postflop spot can be passed on to *New solve*, to refine it. Keys: `1` to `9`
+  or next cards. Pointing at a player's name in the hand so far shows the range of that earlier
+  decision and how it was played. Any postflop spot can be passed on to *New solve*, to refine it. Keys: `1` to `9`
   take an action, `←` goes back, and `Esc` clears the selection.
 - **Tools** calculates the equity of ranges and the value of stacks in prize money.
 
