@@ -7,7 +7,8 @@ use crate::simd::{BLOCK, Block};
 use rayon::prelude::*;
 
 /// Everything known about one decision node on one concrete board. Vectors are indexed by
-/// combo (`0..1326`); values are only meaningful where the owner's reach is positive.
+/// combo (`0..1326`); values are only meaningful where the owner's reach is positive, and NaN for
+/// hands that leave the opponent nothing to hold.
 pub struct NodeView {
     pub node: usize,
     pub player: usize,
@@ -22,6 +23,10 @@ pub struct NodeView {
     /// Share of the pot won if the hand were checked down.
     pub equity: [Vec<f32>; 2],
 }
+
+/// The part of the opponent's hands that a hand must at least leave possible to have a value. With
+/// fewer of them, what is computed consists of rounding errors.
+const LEAST: f32 = 1e-4;
 
 /// A street subtree on one of the solved boards, seen from a concrete board that may be a
 /// suit-permuted image of it.
@@ -192,9 +197,9 @@ impl<C: Cell> Solver<C> {
         };
         for hero in 0..2 {
             let compatible = compatible_reach(level, hero, &reach[1 - hero]);
-            let per_hand = |v: &[f32]| -> Vec<f32> {
-                v.iter().zip(&compatible).map(|(v, &c)| if c > 0.0 { v / c } else { 0.0 }).collect()
-            };
+            let least = LEAST * reach[1 - hero].iter().sum::<f32>();
+            let known = |v: f32, c: f32| if c > least { v } else { f32::NAN };
+            let per_hand = |v: &[f32]| -> Vec<f32> { v.iter().zip(&compatible).map(|(v, &c)| known(v / c, c)).collect() };
             let values = self.probe(&place, here, hero, &street_reach);
             if hero == player {
                 view.action_ev = values.iter().map(|v| expand(hero, &per_hand(v))).collect();
@@ -206,7 +211,7 @@ impl<C: Cell> Solver<C> {
                 view.ev[hero] = expand(hero, &per_hand(&total));
             }
             let equity = self.pool.install(|| runout_equity(&self.layout, target.street, place.level, hero, &reach[1 - hero]));
-            view.equity[hero] = expand(hero, &equity);
+            view.equity[hero] = expand(hero, &equity.iter().zip(&compatible).map(|(&e, &c)| known(e, c)).collect::<Vec<_>>());
         }
         Ok(view)
     }

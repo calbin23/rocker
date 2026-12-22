@@ -218,7 +218,8 @@ pub fn range_equities(ranges: &[&[f32; NUM_COMBOS]], board: &[Card], samples: u6
 
 /// Share of the pot that each hand of each range wins when all cards are dealt out from `board`.
 /// With two ranges only the board is random (and from the flop on every one is counted); with
-/// more, the other hands are drawn at random as well, `samples` times.
+/// more, the other hands are drawn at random as well, `samples` times. NaN for hands that are not
+/// held, or that leave the others nothing to hold.
 pub fn hand_equities(ranges: &[&[f32; NUM_COMBOS]], board: &[Card], samples: usize, seed: u64) -> Vec<Vec<f32>> {
     const PARTS: usize = 64;
     let players = ranges.len();
@@ -299,7 +300,7 @@ pub fn hand_equities(ranges: &[&[f32; NUM_COMBOS]], board: &[Card], samples: usi
             a.iter_mut().zip(&b).for_each(|(a, b)| *a = [a[0] + b[0], a[1] + b[1]]);
             a
         });
-    let share = |[won, total]: &[f64; 2]| if *total > 0.0 { (won / total) as f32 } else { 0.0 };
+    let share = |[won, total]: &[f64; 2]| if *total > 0.0 { (won / total) as f32 } else { f32::NAN };
     sums.chunks_exact(NUM_COMBOS).map(|row| row.iter().map(share).collect()).collect()
 }
 
@@ -332,7 +333,10 @@ fn against_range(own: &[f32; NUM_COMBOS], other: &[f32; NUM_COMBOS], strength: &
         let c = k as u16 as usize;
         if own[c] > 0.0 {
             let total = compatible(all, &with, c) + other[c] as f64;
-            sums[c] = [sums[c][0] + won, sums[c][1] + total];
+            // Less than that is what rounding leaves of nothing.
+            if total > 1e-9 * all {
+                sums[c] = [sums[c][0] + won, sums[c][1] + total];
+            }
         }
     }
 }

@@ -195,11 +195,11 @@ pub fn hand(v: &View, hands: &Range) {
     for c in (0..NUM_COMBOS).filter(|&c| hands.weights[c] > 0.0 && seat.reach[c] > 0.0) {
         let cells: String = (v.choices.iter())
             .map(|a| {
-                let ev = a.hand_ev.get(c).map_or(String::new(), |e| format!(" ({e:.2})"));
+                let ev = a.hand_ev.get(c).filter(|e| e.is_finite()).map_or(String::new(), |e| format!(" ({e:.2})"));
                 format!("{:<20}", format!("{:.1}%{ev}", a.strategy[c] * 100.0))
             })
             .collect();
-        let equity = seat.hand_equity.get(c).map_or(String::new(), |e| format!("{:.1}%", e * 100.0));
+        let equity = seat.hand_equity.get(c).filter(|e| e.is_finite()).map_or(String::new(), |e| format!("{:.1}%", e * 100.0));
         say!("{:<6}{:>6.1}%{equity:>8}  {cells}", combo_name(c), seat.reach[c] * 100.0);
     }
 }

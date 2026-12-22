@@ -65,9 +65,11 @@ pub struct Seat {
     pub reach: PerCombo,
     /// In big blinds won from here on, so folding is worth zero; under ICM, the change in prize
     /// money since the start of the hand. Zero for hands that the player did not start with, and
-    /// null in the output for those whose value is unknown.
+    /// null in the output for those whose value is unknown, for example because nobody else plays
+    /// anything like this.
     #[serde(serialize_with = "digits")]
     pub hand_ev: PerCombo,
+    /// Share of the pot if there were no more bets, or null.
     #[serde(serialize_with = "digits")]
     pub hand_equity: PerCombo,
 }
@@ -147,10 +149,10 @@ fn mean(values: &[f32], weights: &[f64]) -> Option<f64> {
     (total > 0.0).then(|| sum / total)
 }
 
-/// How likely a player is to hold each hand at a node given what everybody else may hold.
-fn likelihood(player: usize, reach: &[PerCombo]) -> Vec<f64> {
+/// How likely a player is to hold each hand at a node given what the others may hold.
+fn likelihood(player: usize, others: impl IntoIterator<Item = usize>, reach: &[PerCombo]) -> Vec<f64> {
     let mut weights: Vec<f64> = reach[player].iter().map(|&r| r as f64).collect();
-    for other in (0..reach.len()).filter(|&q| q != player) {
+    for other in others.into_iter().filter(|&q| q != player) {
         let r = &reach[other];
         let (mut all, mut with) = (0.0f64, [0.0f64; NUM_CARDS]);
         for (c, &r) in r.iter().enumerate().filter(|(_, r)| **r > 0.0) {
@@ -223,8 +225,11 @@ impl Solution {
         let shifted = |p: usize, row: &PerCombo| -> PerCombo {
             row.iter().enumerate().map(|(c, v)| if live(p, c) { v + sunk(p) } else { 0.0 }).collect()
         };
-        let weights: Vec<Vec<f64>> =
-            (0..players).map(|p| if active.contains(&p) { likelihood(p, &numbers.reach) } else { Vec::new() }).collect();
+        let weights: Vec<Vec<f64>> = (0..players)
+            .map(|p| if active.contains(&p) { likelihood(p, 0..players, &numbers.reach) } else { Vec::new() })
+            .collect();
+        // Equity is a matter between those who are left, also when it comes to blockers.
+        let share = |p: usize, row: &PerCombo| mean(row, &likelihood(p, active.iter().copied(), &numbers.reach));
         let known = |rows: &[PerCombo], p: usize| rows.get(p).filter(|r| !r.is_empty()).cloned();
 
         let seats = (0..players)
@@ -240,7 +245,7 @@ impl Solution {
                     folded: !here,
                     combos: numbers.reach[p].iter().map(|&r| r as f64).sum(),
                     ev: hand_ev.as_ref().and_then(|row| mean(row, &weights[p])),
-                    equity: hand_equity.as_ref().and_then(|row| mean(row, &weights[p])),
+                    equity: hand_equity.as_ref().and_then(|row| share(p, row)),
                     reach: if here { numbers.reach[p].clone() } else { Vec::new() },
                     hand_ev: hand_ev.unwrap_or_default(),
                     hand_equity: hand_equity.unwrap_or_default(),
@@ -382,7 +387,7 @@ impl Solution {
                 continue;
             }
             n.ev[p] = (0..NUM_COMBOS).map(|c| values.mean.iter().zip(&n.strategy).map(|(v, s)| v[c] * s[c]).sum()).collect();
-            let weights: Vec<f64> = likelihood(p, &n.reach);
+            let weights = likelihood(p, 0..n.reach.len(), &n.reach);
             let errors = values.error.iter().filter_map(|row| {
                 let finite: PerCombo = row.iter().map(|e| if e.is_finite() { *e } else { 0.0 }).collect();
                 mean(&finite, &weights)
@@ -476,7 +481,7 @@ impl Solution {
             .map(|i| {
                 let flop = index.board(i);
                 let numbers = self.numbers(node, flop, &[], Duration::ZERO)?;
-                let weights = likelihood(at.player as usize, &numbers.reach);
+                let weights = likelihood(at.player as usize, 0..numbers.reach.len(), &numbers.reach);
                 Ok(Runout {
                     cards: flop.iter().rev().map(|c| c.to_string()).collect(),
                     weight: index.weight(i),
@@ -542,15 +547,18 @@ impl Solution {
         let ranges = order.iter().map(|&p| {
             // The most frequent hand gets the full weight.
             let top = numbers.reach[p].iter().copied().fold(0.0, f32::max);
+            if top == 0.0 {
+                return Err(format!("{} never plays like this, so there is no range to solve with", self.tree.rules.names[p]));
+            }
             let mut range = Range::empty();
-            range.weights.iter_mut().zip(&numbers.reach[p]).for_each(|(w, &r)| *w = if top > 0.0 { r / top } else { 0.0 });
-            range.to_string()
+            range.weights.iter_mut().zip(&numbers.reach[p]).for_each(|(w, &r)| *w = r / top);
+            Ok(range.to_string())
         });
         config.spot = Some(SpotConfig {
             board: cards_to_string(board),
             pot: bb(state.pot()),
             stacks: order.iter().map(|&p| bb(state.stack[p])).collect(),
-            ranges: ranges.collect(),
+            ranges: ranges.collect::<Result<_, _>>()?,
             names: order.iter().map(|&p| self.tree.rules.names[p].clone()).collect(),
             big_blind: 1.0,
         });
@@ -734,6 +742,38 @@ mod tests {
             check_sums(&v, 0.05);
         }
         assert!(s.view(0, &s.starting_board(), Duration::ZERO).unwrap().seats[0].ev.is_none());
+    }
+
+    #[test]
+    fn equities_add_up_after_somebody_has_folded() {
+        let ranges = "[\"AA,AKs,99\", \"AA,AKo,QJs\", \"AJs,ATs,KQs,99\"]";
+        let spot = format!("[spot]\nboard = \"Ks9s4d3h\"\npot = 6\nstacks = [20, 20, 20]\nranges = {ranges}\n");
+        let s = solved(&format!("{spot}[postflop]\nbet = [\"75%\"]\nmax_raises = 0\n[solve]\nthreads = 2\n"), 2_000);
+        let v = look(&s, "b75% f", "Ks9s4d3h");
+        assert!(v.seats[1].folded && v.player == Some(2));
+        let equities = [0, 2].map(|p| v.seats[p].equity.unwrap());
+        assert!((equities[0] + equities[1] - 1.0).abs() < 1e-3, "{equities:?}");
+    }
+
+    #[test]
+    fn nothing_is_made_up_where_nobody_else_has_a_hand() {
+        // With two aces the BTN leaves the BB none of its own, whatever happens before.
+        let spot = "[spot]\nboard = \"Ks9s4d3h\"\npot = 6\nstacks = [20, 20]\nnames = [\"BB\", \"BTN\"]\n\
+            ranges = [\"AhQh,AcQh,AhJh:0.3,AcJh:0.7\", \"AhAc,QQ,88\"]\n[postflop]\nbet = [\"75%\"]\nraise = []\n";
+        for engine in ["exact", "sampling"] {
+            let s = solved(&format!("{spot}[solve]\nengine = \"{engine}\"\nthreads = 2\n"), if engine == "exact" { 30 } else { 20_000 });
+            let v = look(&s, "x", "Ks9s4d3h");
+            let [aces, queens] = ["AhAc", "QdQc"].map(|h| {
+                let cards = parse_cards(h).unwrap();
+                combo_index(cards[0], cards[1])
+            });
+            let btn = &v.seats[1];
+            assert!(btn.reach[aces] == 1.0 && btn.hand_equity[aces].is_nan() && btn.hand_ev[aces].is_nan(), "{engine}");
+            assert!(v.choices.iter().all(|c| c.hand_ev[aces].is_nan() && c.hand_ev[queens].is_finite()), "{engine}");
+            assert!((0.6..1.0).contains(&btn.hand_equity[queens]) && btn.ev.unwrap() > 0.0, "{engine}");
+            // The rest still adds up.
+            check_sums(&v, if engine == "exact" { 1e-3 } else { 0.05 });
+        }
     }
 
     #[test]
