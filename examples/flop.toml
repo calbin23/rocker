@@ -1,0 +1,20 @@
+# Single-raised pot on the flop, heads-up: solved exactly, without grouping hands.
+# Players in the order they act: out of position first.
+[spot]
+board = "Qs7h2d"
+pot = 5.5
+stacks = [97.5, 97.5]
+names = ["BB", "BTN"]
+ranges = [
+  "99-22,AJs-A2s,K9s+,Q9s+,J8s+,T8s+,97s+,86s+,75s+,64s+,54s,AJo-A9o,KTo+,QTo+,JTo",
+  "22+,A2s+,K5s+,Q8s+,J8s+,T8s+,97s+,87s,76s,65s,54s,A8o+,KTo+,QTo+,JTo",
+]
+
+[postflop]
+bet = ["33%", "75%"]
+raise = ["60%"]
+donk = []                # on later streets: no betting into whoever bet last
+max_raises = 2
+
+[solve]
+target = 0.3             # percent of the pot

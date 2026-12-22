@@ -1,0 +1,189 @@
+# Roker
+
+A GTO solver for no-limit hold'em, written in Rust.
+
+- **2 to 9 players**, from preflop to the river or starting from any flop, turn or river
+- **Any bet and raise sizes** per street, position and pot type, in percent of the pot, multiples,
+  big blinds, geometric or all-in
+- **Different stacks** for every player, antes, big blind antes, side pots, rake
+- **ICM** with any prizes and field size, and knockout bounties
+- **Stored solves** that can be looked at, resumed after an interruption, or refined spot by spot
+- Two engines: one solves heads-up spots **exactly**, the other handles everything else by sampling
+
+## Quick start
+
+You need a recent [Rust](https://rustup.rs) (built and tested with 1.100). The build is tuned to the
+machine it runs on and makes use of AVX2 if the processor has it.
+
+```sh
+cargo build --release
+alias roker=target/release/roker
+
+roker example flop > flop.toml     # also: heads-up, six-max, nine-max, push-fold, icm, multiway
+roker estimate flop.toml           # how large is it, and does it fit in memory?
+roker solve flop.toml              # writes flop.rkr; Ctrl-C stops and saves
+roker view flop.rkr                # strategy of the first player to act
+roker view flop.rkr "x b33% c x" --board 5c --hand AQs
+```
+
+The first solve that starts preflop has to group all postflop hands. That takes about 20 seconds
+and 400 MB in `~/.cache/roker` (or `$ROKER_CACHE`), where later solves find the result.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `solve FILE` | Solves a configuration (`.toml`) or goes on with a stored solve (`.rkr`). `--time 10m`, `--target 0.2`, `--steps N` and `--threads N` set limits, `--compact` keeps only the strategies. |
+| `view FILE LINE` | Strategy, values and equities after a line of play. `--board` gives the cards dealt since the start, `--hand` lists single combinations, `--runouts` and `--flops` compare all next cards or flops, `--json` prints everything. |
+| `verify FILE` | Measures how much each player could still gain by deviating. |
+| `spot FILE LINE` | Writes a point of a solve as a configuration of its own, to solve it again with more bet sizes or exactly. |
+| `estimate`, `info`, `compact`, `example` | Size of a solve before starting it, content of a file, a much smaller file for looking only, example configurations. |
+| `equity`, `icm` | All-in equity of ranges, prize equity of stacks. |
+
+A line lists actions separated by spaces: `f` fold, `x` check, `c` call, `a` all-in, and `b` or `r`
+with the total bet in big blinds (`r2.5`) or as a share of the pot (`b50%`). The closest size in the
+tree is taken.
+
+### Refining a spot
+
+Preflop solves group similar hands, so a single flop in them is only as good as the grouping. For a
+closer look, cut out the spot and solve it again. Heads-up it is then solved exactly:
+
+```sh
+roker spot six-max.rkr "r2.5 f f f f c" --board Ks7h2d -o spot.toml
+roker solve spot.toml
+```
+
+## Configuration
+
+A file describes either a `[game]` (a hand from the start) or a `[spot]` (a postflop situation with
+given ranges). Everything else is optional. The files in [examples](examples) show both.
+
+```toml
+[game]
+stacks = [100, 100, 60, 100, 100, 100]  # in the order of acting preflop; blinds come last
+blinds = [0.5, 1]
+ante = 0                                # from everybody
+bb_ante = 0                             # from the big blind for everybody
+
+# or
+
+[spot]
+board = "Qs7h2d"                        # 3 to 5 cards
+pot = 5.5
+stacks = [97.5, 97.5]                   # in the order of acting postflop
+ranges = ["99-22,AJs-A2s,KTs+,T9s:0.5", "22+,A2s+,KTo+"]
+names = ["BB", "BTN"]
+```
+
+Ranges list hands separated by commas: `AA`, `AKs`, `AK`, `77+`, `ATs+`, `99-66`, `A5s-A2s`,
+`JTs-87s`, `AhKh` or `random`, each with an optional weight such as `:0.5`.
+
+Bet sizes are lists such as `["33%", "75%"]`. Besides percentages of the pot there are multiples of
+the last bet (`3x`), with extra for each caller (`3x+1x`), fixed sizes (`2.5bb`), the same share of
+the pot on every street until all-in (`geo`), and `allin`.
+
+| Section | Keys (default) |
+| --- | --- |
+| `[preflop]` | `limp` (`"sb"`; or `"none"`, `"all"`), `open` (`2.5bb+1bb`), `open_by_position` (e.g. `{ SB = ["3bb"] }`), `3bet` (`3x+1x`), `3bet_oop` (`4x+1x`), `4bet` (`2.3x`), `4bet_oop`, `5bet` (`allin`), `max_flop_players` (3), `cold_call_raises` (1: players with no money in may call up to this many raises), `allin_below` (20: always offer all-in up to this stack), `allin_threshold` (0.5: raises of more than this share of the stack become all-in) |
+| `[postflop]` | `bet` (`50%`), `raise` (`60%`), `donk` (same as `bet`; `[]` for none), `max_raises` (2 per street), `allin_spr` (1.5: always offer all-in up to this stack-to-pot ratio), `allin_threshold` (0.67). Subsections `flop`, `turn`, `river` and `multiway` can override the first four. |
+| `[icm]` | `payouts`, `others` (stacks at other tables), `field` (`[[100, 25]]` for 100 more players with 25 each), `bounties` (paid at once for knocking out each player) |
+| `[rake]` | `percent`, `cap`, `no_flop_no_drop` (true) |
+| `[abstraction]` | Hand groups on `flop`, `turn` and `river` for the sampling engine (1024, 512 and 256 preflop; 512 made for the board in a spot, where 0 keeps all hands apart) |
+| `[solve]` | `engine` (`"auto"`, `"exact"`, `"sampling"`), `target` (0.3 percent of the pot, exact engine), `time` in seconds (5 minutes for the sampling engine), `max_iterations` (1000), `max_deals`, `threads` (all), `max_memory` in GiB (85% of what is free), `checkpoint` (saves every 300 seconds), `compress` (16-bit tables, chosen by the target), `seed` |
+
+Amounts may be in any unit as long as it is the same throughout; results are in big blinds.
+
+### Memory
+
+The tree grows quickly with more sizes, raises and players. `roker estimate` tells the size in a
+moment. For full tables, `max_flop_players = 2` makes the largest difference: it takes about a tenth
+of the memory of 3. Otherwise try one bet size on the turn and river, `max_raises = 1`, or
+`donk = []`. A heads-up spot that is too large for the exact engine is solved by sampling instead,
+unless `engine = "exact"` insists.
+
+## How it works
+
+**The exact engine** solves heads-up spots from the flop on without grouping hands. It runs
+discounted counterfactual regret minimisation over the whole tree and all runouts, and knows its
+exact distance from equilibrium at any time.
+
+- All hands of a player are processed together, 16 at a time, and showdowns for eight betting lines
+  at once in linear time, with blockers taken into account.
+- Runouts that differ only in suits are solved once.
+- Tables take 16 bits per number, scaled for each board and street. That is accurate to about 0.05%
+  of the pot; lower targets switch to 32 bits.
+- Parts of the tree that the opponent never reaches are skipped and caught up later.
+- In the first iterations the opponent sometimes acts at random, so that rare lines are trained too.
+  This avoids most of the setbacks that otherwise occur when a player discovers an unused line late.
+
+**The sampling engine** covers everything else: more than two players, preflop, or trees too large
+to solve exactly. It is Monte Carlo counterfactual regret minimisation with external sampling, which
+deals random cards, samples what the opponents do and updates every hand a player could hold in one
+go.
+
+- Hands are grouped by how they fare against different opponent ranges (river) and by the whole
+  distribution of their equity (flop and turn). In spots the groups are made for the board at hand.
+- Threads share one set of tables without locks.
+- Preflop all-ins are averaged over four boards per deal.
+
+With more than two players this method is not guaranteed to reach an equilibrium, although the
+strategies are strong in practice. `roker verify` measures what each player could still gain.
+
+**ICM** prize equities follow the Malmuth-Harville model and are computed, not sampled, for fields
+of thousands of players as well.
+
+### Accuracy and speed
+
+Measured on a Ryzen 5 3600X (6 cores, 12 threads, 16 GB).
+
+| Exact engine | Size | Result |
+| --- | --- | --- |
+| [Single-raised pot, flop](examples/flop.toml), 100bb, 2 bet sizes, 2 raises | 2,263 nodes, 4.5 GiB | 1% of the pot in 60 s, 0.5% in 80 s, 0.3% in 105 s |
+| The same with 1 raise and one size on later streets | 518 nodes, 32-bit | 0.15% of the pot in 37 s |
+
+| Sampling engine | Size | Deals per second |
+| --- | --- | --- |
+| [Push or fold](examples/push-fold.toml), heads-up, 10bb | 5 nodes | 270,000 |
+| [Heads-up](examples/heads-up.toml), 100bb, 2 bet sizes | 15,800 nodes | 85,000 |
+| [Six-max](examples/six-max.toml), 100bb | 48,000 nodes | 71,000 |
+| [Nine-handed](examples/nine-max.toml), 14 to 60bb | 1.28 million nodes | 49,000 |
+
+Every deal updates all hands of all players. Push or fold is within 0.0001 bb of equilibrium after
+ten seconds. Against the heads-up example, counter-strategies trained by `roker verify` gain 0.04 bb
+per hand after 30 seconds of solving and 0.02 bb after five minutes. Full tables need longer.
+
+The weighting of iterations was chosen by experiment. These are the distances from equilibrium
+in percent of the pot, as geometric means over 15 turn spots:
+
+| Iterations | 40 | 60 | 80 | 100 | 150 | 200 | 300 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **Default**: discounted CFR, α = 1.5, β = 0, γ = 4, early random actions | 1.38 | 0.67 | 0.42 | 0.30 | 0.15 | 0.10 | 0.05 |
+| Without random actions | 1.80 | 0.82 | 0.51 | 0.34 | 0.17 | 0.11 | 0.05 |
+| γ = 2 | 1.56 | 0.76 | 0.47 | 0.33 | 0.16 | 0.10 | 0.05 |
+| β = 0.5 | 2.15 | 0.99 | 0.55 | 0.38 | 0.19 | 0.11 | 0.06 |
+| α = 2 | 1.50 | 0.73 | 0.47 | 0.34 | 0.19 | 0.13 | 0.07 |
+| Discounted CFR+ | 1.52 | 0.82 | 0.48 | 0.32 | 0.21 | 0.11 | 0.07 |
+| HS-DCFR(30) for 300 iterations | 4.69 | 1.81 | 0.91 | 0.49 | 0.22 | 0.14 | 0.08 |
+
+## Development
+
+```sh
+cargo test                # includes comparisons with slow reference implementations
+cargo clippy --all-targets
+```
+
+The library behind the command line starts in [src/solve.rs](src/solve.rs) (set up and run a solve),
+[src/view.rs](src/view.rs) (read results) and [src/store.rs](src/store.rs) (files).
+
+## Literature
+
+- Brown and Sandholm, [Solving imperfect-information games via discounted regret minimization](https://arxiv.org/abs/1809.04040)
+- Zhang, McAleer and Sandholm, [Faster game solving via hyperparameter schedules](https://ojs.aaai.org/index.php/AAAI/article/view/38784)
+- Xu et al., [Minimizing weighted counterfactual regret with optimistic online mirror descent](https://arxiv.org/abs/2404.13891)
+- Brown and Sandholm, [Superhuman AI for multiplayer poker](https://noambrown.github.io/papers/19-Science-Superhuman_Supp.pdf) (supplement)
+- Johanson et al., [Accelerating best response calculation in large extensive games](https://www.ijcai.org/Proceedings/11/Papers/054.pdf)
+- Johanson et al., [Efficient Nash equilibrium approximation through Monte Carlo counterfactual regret minimization](https://poker.cs.ualberta.ca/publications/AAMAS12-pcs.pdf)
+- Johanson et al., [Evaluating state-space abstractions in extensive-form games](https://poker.cs.ualberta.ca/publications/AAMAS13-abstraction.pdf)
+- Ganzfried and Sandholm, [Potential-aware imperfect-recall abstraction with earth mover's distance](https://ojs.aaai.org/index.php/AAAI/article/view/8816)
+- Inariba, [DE-ICM](https://arxiv.org/abs/2610.06028)

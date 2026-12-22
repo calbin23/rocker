@@ -1,0 +1,25 @@
+# Bubble of a sit-and-go: four players left, three are paid.
+[game]
+stacks = [12, 25, 8, 15]
+blinds = [0.5, 1]
+ante = 0.125
+
+[icm]
+payouts = [50, 30, 20]
+# others = [30, 22]          # players at other tables
+# field = [[100, 25]]        # 100 more players with 25 big blinds each
+# bounties = [5, 5, 5, 5]    # paid at once for knocking out each player
+
+[preflop]
+limp = "sb"
+open = ["2.2bb"]
+3bet = ["allin"]
+3bet_oop = ["allin"]
+
+[postflop]
+bet = ["50%"]
+raise = ["allin"]
+max_raises = 1
+
+[solve]
+time = 300

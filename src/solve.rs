@@ -1,0 +1,553 @@
+//! One interface to both engines: sets up a solve from a configuration, runs it, and tells how
+//! it is going.
+
+use crate::abstraction::{self, LocalBuckets};
+use crate::betting::{PREFLOP, Rules};
+use crate::cards::{Card, NUM_COMBOS, cards_mask, parse_cards, COMBO_MASKS};
+use crate::config::{Config, Engine, SpotConfig, UNITS_PER_BB};
+use crate::exact;
+use crate::payoff::Payoffs;
+use crate::range::Range;
+use crate::sampled::{self, CardModel, Estimate, Grouping, Options};
+use crate::simd::Half;
+use crate::tree::{Tree, TreeStats};
+use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Larger betting trees are refused; not even their strategies would fit in memory.
+pub const MAX_NODES: usize = 50_000_000;
+/// Time limit of the sampling engine if none is given: it cannot tell when it is done.
+const DEFAULT_SAMPLING_SECONDS: f64 = 300.0;
+/// 16-bit tables cannot get much closer to equilibrium than half of this, in percent of the pot.
+const FULL_PRECISION_BELOW: f64 = 0.1;
+
+pub enum Solver {
+    Exact16(exact::CompactSolver),
+    Exact32(exact::FullSolver),
+    Sampling(sampled::Solver),
+}
+
+/// Runs an expression for either kind of exact solver, and another one for the sampling solver.
+macro_rules! dispatch {
+    ($solver:expr, $e:ident => $exact:expr, $s:ident => $sampling:expr) => {
+        match $solver {
+            $crate::solve::Solver::Exact16($e) => $exact,
+            $crate::solve::Solver::Exact32($e) => $exact,
+            $crate::solve::Solver::Sampling($s) => $sampling,
+        }
+    };
+}
+pub(crate) use dispatch;
+
+impl Solver {
+    pub fn describe(&self) -> &'static str {
+        match self {
+            Solver::Exact16(_) => "exact, 16-bit",
+            Solver::Exact32(_) => "exact, 32-bit",
+            Solver::Sampling(_) => "sampling",
+        }
+    }
+}
+
+/// State of a solve at some moment.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Progress {
+    /// Time spent solving so far.
+    pub seconds: f64,
+    /// Iterations of the exact engine, or deals of the sampling engine.
+    pub steps: u64,
+    /// Expected payoff of each player: of the average strategies (exact engine), or what they
+    /// made while learning since the previous entry (sampling engine).
+    pub ev: Vec<f64>,
+    /// Standard errors of `ev`; zero for the exact engine.
+    pub error: Vec<f64>,
+    /// What the players could gain on average by deviating, in percent of the starting pot.
+    /// Only the exact engine knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exploitability: Option<f64>,
+}
+
+/// When to stop. All limits count from the start of the solve, not from when it was resumed.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Exploitability in percent of the pot (exact engine).
+    pub target: f64,
+    pub steps: u64,
+    pub seconds: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Finish {
+    /// The strategies are as close to equilibrium as asked for.
+    Target,
+    Steps,
+    Time,
+}
+
+pub struct Solution {
+    pub config: Config,
+    pub tree: Arc<Tree>,
+    pub payoffs: Payoffs,
+    pub solver: Solver,
+    pub limits: Limits,
+    pub history: Vec<Progress>,
+    /// Expected payoffs of the average strategies, measured when the solve last stopped.
+    pub result: Option<Progress>,
+    pub seconds: f64,
+    /// False if only the average strategies were kept, so solving cannot go on.
+    pub resumable: bool,
+    /// Steps that were behind the strategies when they were stored.
+    stored_steps: u64,
+    /// Iteration at which the exact engine's strategies are checked next.
+    next_check: u64,
+}
+
+/// Size of a solve before it is started.
+#[derive(Clone, Debug, Serialize)]
+pub struct Forecast {
+    pub engine: &'static str,
+    pub nodes: u64,
+    /// Decisions per street, not counting the cards that may lie.
+    pub decisions: [u64; 4],
+    pub table_bytes: u64,
+    /// Memory that the solver may use, if known.
+    pub limit_bytes: Option<u64>,
+    pub fits: bool,
+    /// Reasons for the choice of engine.
+    pub notes: Vec<String>,
+}
+
+/// Ranges and board of a spot.
+pub fn read_spot(spot: &SpotConfig) -> Result<(Vec<Card>, Vec<Range>), String> {
+    let board = parse_cards(&spot.board)?;
+    let ranges = spot.ranges.iter().enumerate().map(|(i, r)| {
+        Range::parse(r).map_err(|e| format!("range {}: {e}", i + 1))
+    });
+    Ok((board, ranges.collect::<Result<_, _>>()?))
+}
+
+/// Memory that is free for use right now.
+fn available_memory() -> Option<u64> {
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = info.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
+    Some(line.trim().split(' ').next()?.parse::<u64>().ok()? * 1024)
+}
+
+fn memory_limit(config: &Config) -> Option<u64> {
+    match config.solve.max_memory {
+        0.0 => available_memory().map(|b| (b as f64 * 0.85) as u64),
+        gib => Some((gib * (1u64 << 30) as f64) as u64),
+    }
+}
+
+pub fn gib(bytes: u64) -> String {
+    match bytes as f64 / (1u64 << 30) as f64 {
+        x if x >= 0.1 => format!("{x:.2} GiB"),
+        x => format!("{:.1} MiB", x * 1024.0),
+    }
+}
+
+/// How a configuration is going to be solved.
+enum Plan {
+    Exact { prepared: exact::Prepared, full: bool },
+    Sampling,
+}
+
+struct Setup {
+    rules: Rules,
+    payoffs: Payoffs,
+    tree: Arc<Tree>,
+}
+
+impl Setup {
+    fn new(config: &Config) -> Result<Setup, String> {
+        let rules = Rules::new(config)?;
+        let payoffs = Payoffs::new(&rules)?;
+        let tree = Arc::new(Tree::build(&rules, MAX_NODES)?);
+        if tree.num_decisions == 0 {
+            return Err("nobody has a decision to make in this situation".into());
+        }
+        Ok(Setup { rules, payoffs, tree })
+    }
+
+    fn exact(&self, config: &Config) -> Result<exact::Prepared, String> {
+        let (board, ranges) = read_spot(config.spot.as_ref().expect("a spot"))?;
+        let weights = [&*ranges[0].weights, &*ranges[1].weights];
+        exact::Prepared::new(self.tree.clone(), &self.payoffs, &board, weights, config.solve.threads)
+    }
+
+    fn plan(&self, config: &Config, limit: Option<u64>, note: &dyn Fn(&str)) -> Result<Plan, String> {
+        let engine = config.solve.engine;
+        let heads_up_spot = config.spot.is_some() && self.rules.num_players == 2;
+        if !heads_up_spot && engine == Engine::Exact {
+            return Err("the exact engine only solves heads-up spots from the flop on; use engine = \"sampling\"".into());
+        }
+        if !heads_up_spot || engine == Engine::Sampling {
+            return Ok(Plan::Sampling);
+        }
+        let prepared = self.exact(config)?;
+        let limit = limit.unwrap_or(u64::MAX);
+        let (full, half) = (prepared.table_bytes::<f32>() as u64, prepared.table_bytes::<Half>() as u64);
+        let precise = config.solve.target < FULL_PRECISION_BELOW;
+        match config.solve.compress {
+            Some(false) | None if (precise || config.solve.compress.is_some()) && full <= limit => {
+                Ok(Plan::Exact { prepared, full: true })
+            }
+            Some(true) | None if half <= limit => {
+                if precise && config.solve.compress.is_none() {
+                    note(&format!("32-bit tables would need {}; using 16 bits, good for about 0.05% of the pot", gib(full)));
+                }
+                Ok(Plan::Exact { prepared, full: false })
+            }
+            compress => {
+                let needed = if compress == Some(false) { full } else { half };
+                if engine == Engine::Exact {
+                    return Err(too_large(needed, limit));
+                }
+                note(&format!("the exact engine would need {}, but may only use {}; sampling instead", gib(needed), gib(limit)));
+                Ok(Plan::Sampling)
+            }
+        }
+    }
+}
+
+fn too_large(needed: u64, limit: u64) -> String {
+    format!(
+        "this solve needs {} of memory but may only use {}. Use fewer bet sizes or raises, fewer buckets or a smaller \
+         max_flop_players, or allow more with max_memory",
+        gib(needed),
+        gib(limit)
+    )
+}
+
+/// Bytes of the sampling engine's two tables.
+fn sampling_bytes(config: &Config, first_street: u8, stats: &TreeStats) -> u64 {
+    let counts = config.abstraction.counts(first_street);
+    (first_street as usize..4)
+        .map(|street| {
+            let groups = match street {
+                0 => crate::cards::NUM_CLASSES as u64,
+                _ if counts[street - 1] > 0 => counts[street - 1] as u64,
+                _ => NUM_COMBOS as u64 * 52u64.pow((street - first_street as usize) as u32),
+            };
+            stats.actions[street] * groups * 2 * size_of::<f32>() as u64
+        })
+        .sum()
+}
+
+/// What a solve of this configuration would involve.
+pub fn forecast(config: &Config) -> Result<Forecast, String> {
+    let rules = Rules::new(config)?;
+    let stats = Tree::measure(&rules, MAX_NODES as u64);
+    if stats.nodes >= MAX_NODES as u64 {
+        return Err(format!("the betting tree has more than {MAX_NODES} nodes; use fewer sizes, raises or callers"));
+    }
+    let limit = memory_limit(config);
+    let fits = |bytes: u64| limit.is_none_or(|l| bytes <= l);
+    let notes = RefCell::new(Vec::new());
+    let done = |engine, bytes| Forecast {
+        engine,
+        nodes: stats.nodes,
+        decisions: stats.decisions,
+        table_bytes: bytes,
+        limit_bytes: limit,
+        fits: fits(bytes),
+        notes: notes.take(),
+    };
+    let sampling = sampling_bytes(config, rules.first_street, &stats);
+    if config.game.is_some() {
+        return match config.solve.engine {
+            Engine::Exact => Err("the exact engine only solves heads-up spots from the flop on".into()),
+            _ => Ok(done("sampling", sampling)),
+        };
+    }
+    Ok(match Setup::new(config)?.plan(config, limit, &|text| notes.borrow_mut().push(text.to_string()))? {
+        Plan::Exact { prepared, full: true } => done("exact, 32-bit", prepared.table_bytes::<f32>() as u64),
+        Plan::Exact { prepared, full: false } => done("exact, 16-bit", prepared.table_bytes::<Half>() as u64),
+        Plan::Sampling => done("sampling", sampling),
+    })
+}
+
+/// Ranges, and how hands are grouped, for the sampling engine.
+fn card_model(config: &Config, rules: &Rules, tree: &Tree, note: &dyn Fn(&str)) -> Result<CardModel, String> {
+    let mut counts = config.abstraction.counts(rules.first_street);
+    let decisions = tree.stats().decisions;
+    let Some(spot) = &config.spot else {
+        // Nothing needs to be grouped for streets that are only reached all-in.
+        counts.iter_mut().zip(&decisions[1..]).filter(|(_, d)| **d == 0).for_each(|(n, _)| *n = 0);
+        let buckets = abstraction::prepare(counts, note)?;
+        let [flop, turn, river] = buckets.map(|b| b.map_or(Grouping::Unused, Grouping::Buckets));
+        let ranges = (0..rules.num_players).map(|_| Range::full().weights).collect();
+        return CardModel::new(rules.num_players, Vec::new(), ranges, [Grouping::Classes, flop, turn, river]);
+    };
+    let (board, ranges) = read_spot(spot)?;
+    let dead = cards_mask(&board);
+    let mut held = Box::new([0.0f32; NUM_COMBOS]);
+    for r in &ranges {
+        let live = |c: &usize| COMBO_MASKS[*c] & dead == 0;
+        let total: f32 = (0..NUM_COMBOS).filter(live).map(|c| r.weights[c]).sum();
+        (0..NUM_COMBOS).filter(live).for_each(|c| held[c] += r.weights[c] / total.max(f32::MIN_POSITIVE));
+    }
+    let mut groupings: [Grouping; 4] = std::array::from_fn(|_| Grouping::Hands { known: board.len() });
+    for street in rules.first_street + 1..4 {
+        let count = counts[street as usize - 1];
+        if decisions[street as usize] == 0 {
+            groupings[street as usize] = Grouping::Unused;
+        } else if count > 0 {
+            note(&format!("grouping hands on the {} into {count} buckets", crate::betting::STREET_NAMES[street as usize]));
+            groupings[street as usize] = Grouping::Local(Arc::new(LocalBuckets::new(&board, street, count, &held)));
+        }
+    }
+    CardModel::new(rules.num_players, board, ranges.into_iter().map(|r| r.weights).collect(), groupings)
+}
+
+impl Limits {
+    fn new(config: &Config, solver: &Solver) -> Limits {
+        let s = &config.solve;
+        let or = |given: f64, default: f64| if given > 0.0 { given } else { default };
+        match solver {
+            Solver::Sampling(_) => {
+                let steps = if s.max_deals > 0 { s.max_deals } else { u64::MAX };
+                let default = if s.max_deals > 0 { f64::INFINITY } else { DEFAULT_SAMPLING_SECONDS };
+                Limits { target: 0.0, steps, seconds: or(s.time, default) }
+            }
+            _ => Limits { target: s.target, steps: s.max_iterations as u64, seconds: or(s.time, f64::INFINITY) },
+        }
+    }
+}
+
+impl Solution {
+    /// Sets up a new solve. `note` is told about slow steps and automatic choices.
+    pub fn new(config: &Config, note: &dyn Fn(&str)) -> Result<Solution, String> {
+        let setup = Setup::new(config)?;
+        let limit = memory_limit(config);
+        let solver = match setup.plan(config, limit, note)? {
+            Plan::Exact { prepared, full: true } => Solver::Exact32(prepared.solver()?),
+            Plan::Exact { prepared, full: false } => Solver::Exact16(prepared.solver()?),
+            Plan::Sampling => {
+                let needed = sampling_bytes(config, setup.rules.first_street, &setup.tree.stats());
+                if let Some(limit) = limit.filter(|&l| needed > l) {
+                    return Err(too_large(needed, limit));
+                }
+                let cards = card_model(config, &setup.rules, &setup.tree, note)?;
+                Solver::Sampling(Self::sampling(config, &setup, cards)?)
+            }
+        };
+        Ok(Self::assemble(config, setup, solver))
+    }
+
+    fn sampling(config: &Config, setup: &Setup, cards: CardModel) -> Result<sampled::Solver, String> {
+        let options = Options { seed: config.solve.seed, threads: config.solve.threads, ..Default::default() };
+        sampled::Solver::new(setup.tree.clone(), setup.payoffs.clone(), cards, options)
+    }
+
+    fn assemble(config: &Config, setup: Setup, solver: Solver) -> Solution {
+        Solution {
+            config: config.clone(),
+            tree: setup.tree,
+            payoffs: setup.payoffs,
+            limits: Limits::new(config, &solver),
+            solver,
+            history: Vec::new(),
+            result: None,
+            seconds: 0.0,
+            resumable: true,
+            stored_steps: 0,
+            next_check: 10,
+        }
+    }
+
+    /// The same game with empty tables of a given kind, for loading a stored solve.
+    pub(crate) fn blank(
+        config: &Config,
+        kind: Kind,
+        only_strategies: bool,
+        cards: impl FnOnce(&Rules) -> Result<CardModel, String>,
+    ) -> Result<Solution, String> {
+        let setup = Setup::new(config)?;
+        let limit = memory_limit(config);
+        let check = |bytes: usize| {
+            // Regret tables are not touched if there is nothing to put into them.
+            let needed = if only_strategies { bytes / 2 } else { bytes } as u64;
+            limit.filter(|&l| needed > l).map_or(Ok(()), |l| Err(format!("this solve needs {} of memory but may only use {}", gib(needed), gib(l))))
+        };
+        let solver = match kind {
+            Kind::Exact16 | Kind::Exact32 => {
+                let prepared = setup.exact(config)?;
+                if kind == Kind::Exact16 {
+                    check(prepared.table_bytes::<Half>())?;
+                    Solver::Exact16(prepared.solver()?)
+                } else {
+                    check(prepared.table_bytes::<f32>())?;
+                    Solver::Exact32(prepared.solver()?)
+                }
+            }
+            Kind::Sampling => {
+                let cards = cards(&setup.rules)?;
+                check(sampled::count_cells(&setup.tree, &cards) as usize * 2 * size_of::<f32>())?;
+                Solver::Sampling(Self::sampling(config, &setup, cards)?)
+            }
+        };
+        Ok(Self::assemble(config, setup, solver))
+    }
+
+    pub fn kind(&self) -> Kind {
+        match self.solver {
+            Solver::Exact16(_) => Kind::Exact16,
+            Solver::Exact32(_) => Kind::Exact32,
+            Solver::Sampling(_) => Kind::Sampling,
+        }
+    }
+
+    /// Iterations or deals done so far.
+    pub fn steps(&self) -> u64 {
+        if !self.resumable {
+            return self.stored_steps;
+        }
+        dispatch!(&self.solver, e => e.iteration() as u64, s => s.deals())
+    }
+
+    pub(crate) fn set_stored_steps(&mut self, steps: u64) {
+        self.stored_steps = steps;
+        self.next_check = steps + (steps / 8).max(5);
+    }
+
+    pub fn table_bytes(&self) -> usize {
+        dispatch!(&self.solver, e => e.table_bytes(), s => s.table_bytes())
+    }
+
+    /// What is in the pot when the first player acts, in big blinds.
+    pub fn starting_pot(&self) -> f64 {
+        self.tree.rules.start().0.pot() as f64 / UNITS_PER_BB
+    }
+
+    /// Cards on the table when the solve starts.
+    pub fn starting_board(&self) -> Vec<Card> {
+        self.config.spot.as_ref().map_or(Vec::new(), |s| parse_cards(&s.board).expect("checked before"))
+    }
+
+    pub fn starts_preflop(&self) -> bool {
+        self.tree.rules.first_street == PREFLOP
+    }
+
+    /// Whether going on would end at once.
+    pub fn reached(&self) -> Option<Finish> {
+        let l = &self.limits;
+        let quality = self.history.last().filter(|p| p.steps == self.steps()).and_then(|p| p.exploitability);
+        if quality.is_some_and(|q| q <= l.target) {
+            Some(Finish::Target)
+        } else if self.steps() >= l.steps {
+            Some(Finish::Steps)
+        } else if self.seconds >= l.seconds {
+            Some(Finish::Time)
+        } else {
+            None
+        }
+    }
+
+    /// Works for about as long as `slice`, or until `stop` says so or a limit is reached.
+    pub fn advance(&mut self, slice: Duration, stop: &(dyn Fn() -> bool + Sync)) -> Option<Finish> {
+        assert!(self.resumable, "only the strategies are left of this solve");
+        let start = Instant::now();
+        let before = self.seconds;
+        let end = slice.as_secs_f64().min(self.limits.seconds - before);
+        let steps = self.limits.steps;
+        while self.reached().is_none() && start.elapsed().as_secs_f64() < end && !stop() {
+            match &mut self.solver {
+                Solver::Sampling(s) => {
+                    let left = steps - s.deals();
+                    let learned = s.run(left, &|| stop() || start.elapsed().as_secs_f64() >= end);
+                    self.seconds = before + start.elapsed().as_secs_f64();
+                    if self.steps() > steps - left {
+                        self.remember(progress(self.seconds, self.steps(), &learned));
+                    }
+                }
+                exact => {
+                    dispatch!(exact, e => e.step(), _s => unreachable!());
+                    self.seconds = before + start.elapsed().as_secs_f64();
+                    if self.steps() >= self.next_check {
+                        self.check();
+                        self.seconds = before + start.elapsed().as_secs_f64();
+                    }
+                }
+            }
+        }
+        self.reached()
+    }
+
+    /// Measures the average strategies as they are now.
+    pub fn check(&mut self) {
+        let (seconds, steps) = (self.seconds, self.steps());
+        if self.result.as_ref().is_some_and(|r| r.steps == steps) {
+            return;
+        }
+        let pot = self.starting_pot();
+        let entry = match &self.solver {
+            Solver::Sampling(s) => {
+                let start = Instant::now();
+                let ev = s.evaluate(u64::MAX, steps, &|| start.elapsed() > Duration::from_millis(1500));
+                progress(seconds, steps, &ev)
+            }
+            exact => {
+                let e = dispatch!(exact, e => e.evaluate(), _s => unreachable!());
+                // Prizes are compared with what the pot is worth in proportion to the chips.
+                let scale = if self.payoffs.is_icm() { self.pot_in_prizes(pot) } else { pot };
+                Progress {
+                    seconds,
+                    steps,
+                    ev: e.ev.to_vec(),
+                    error: vec![0.0; 2],
+                    exploitability: Some(e.exploitability() / scale * 100.0),
+                }
+            }
+        };
+        self.result = Some(entry.clone());
+        if entry.exploitability.is_some() {
+            self.next_check = steps + (steps / 8).max(5);
+            self.remember(entry);
+        }
+    }
+
+    /// What winning a pot of this many big blinds adds to a player's prize equity, roughly.
+    fn pot_in_prizes(&self, pot: f64) -> f64 {
+        let players = self.tree.rules.num_players;
+        let chips: f64 = self.tree.rules.start_stacks[..players].iter().map(|&s| s as f64 / UNITS_PER_BB).sum();
+        let equity: f64 = (0..players).map(|p| self.payoffs.baseline(p)).sum();
+        equity / chips * pot
+    }
+
+    fn remember(&mut self, entry: Progress) {
+        self.history.push(entry);
+        if self.history.len() > 400 {
+            // Thin out evenly; the newest entry stays.
+            let last = self.history.len() - 1;
+            let mut i = 0;
+            self.history.retain(|_| {
+                i += 1;
+                (last + 1 - i).is_multiple_of(2)
+            });
+        }
+    }
+}
+
+fn progress(seconds: f64, steps: u64, ev: &[Estimate]) -> Progress {
+    Progress {
+        seconds,
+        steps,
+        ev: ev.iter().map(|e| e.mean).collect(),
+        error: ev.iter().map(|e| e.error).collect(),
+        exploitability: None,
+    }
+}
+
+/// Engine and precision, as noted in files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Exact16,
+    Exact32,
+    Sampling,
+}

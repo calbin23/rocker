@@ -1,0 +1,28 @@
+# Nine-handed tournament table with uneven stacks and a big blind ante, chip EV.
+# Seats in preflop order: UTG, UTG1, UTG2, LJ, HJ, CO, BTN, SB, BB.
+[game]
+stacks = [30, 18, 42, 25, 60, 22, 35, 14, 27]
+blinds = [0.5, 1]
+bb_ante = 1
+
+[preflop]
+limp = "sb"
+open = ["2.2bb"]
+3bet = ["2.8x"]
+3bet_oop = ["3.5x"]
+4bet = ["allin"]
+max_flop_players = 2
+allin_below = 20         # offer all-in up to this many big blinds
+
+[postflop]
+bet = ["40%"]
+raise = ["allin"]
+max_raises = 1
+
+[abstraction]            # hand groups per street
+flop = 512
+turn = 256
+river = 128
+
+[solve]
+time = 1800

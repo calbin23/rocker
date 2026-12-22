@@ -1,0 +1,19 @@
+# Three players on the turn with different stacks.
+[spot]
+board = "Ts7s3d Kc"
+pot = 12
+stacks = [40, 25, 60]
+names = ["SB", "BB", "BTN"]
+ranges = [
+  "TT,77,33,AT,KTs,QTs,98s,86s,AsKs,A5s",
+  "77,33,AT,KT,JTs,98s,65s,As4s,As2s,QsJs",
+  "JJ+,AT,KTs,JTs,AKs,AQs,KQs,T9s,65s",
+]
+
+[postflop]
+bet = ["50%", "100%"]
+raise = ["75%"]
+max_raises = 1
+
+[solve]
+time = 60

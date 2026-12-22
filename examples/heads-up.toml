@@ -1,0 +1,20 @@
+# Heads-up, 100 big blinds, from preflop to river.
+# Seats are listed in the order they act before the flop: small blind (button), big blind.
+[game]
+stacks = [100, 100]
+blinds = [0.5, 1]
+
+[preflop]
+limp = "sb"              # none, sb or all
+open = ["2.5bb"]
+3bet = ["4x"]            # times the last bet
+4bet = ["2.3x"]
+5bet = ["allin"]
+
+[postflop]
+bet = ["33%", "75%"]     # of the pot; also "geo" and "allin"
+raise = ["60%"]
+max_raises = 2
+
+[solve]
+time = 600               # seconds

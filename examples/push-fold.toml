@@ -1,0 +1,10 @@
+# Heads-up all-in or fold with ten big blinds.
+[game]
+stacks = [10, 10]
+
+[preflop]
+limp = "none"
+open = ["allin"]
+
+[solve]
+time = 10

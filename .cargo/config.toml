@@ -1,0 +1,4 @@
+# The hot loops use AVX2/FMA/F16C when the build target has them (scalar fallback
+# otherwise), so build for the machine that will run the solves.
+[build]
+rustflags = ["-C", "target-cpu=native"]

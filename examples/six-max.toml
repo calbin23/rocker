@@ -1,0 +1,27 @@
+# Six-max cash game, 100 big blinds, with rake.
+# Seats in preflop order: UTG, HJ, CO, BTN, SB, BB.
+[game]
+stacks = [100, 100, 100, 100, 100, 100]
+blinds = [0.5, 1]
+
+[rake]
+percent = 5
+cap = 0.6                # big blinds
+
+[preflop]
+limp = "none"
+open = ["2.5bb"]
+open_by_position = { SB = ["3bb"] }
+3bet = ["3x+1x"]         # one more bet for every caller
+3bet_oop = ["4x+1x"]
+4bet = ["2.3x"]
+5bet = ["allin"]
+max_flop_players = 2     # 3 needs about eight times the memory
+
+[postflop]
+bet = ["50%"]
+raise = ["60%"]
+max_raises = 1
+
+[solve]
+time = 1800
