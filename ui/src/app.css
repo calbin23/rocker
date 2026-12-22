@@ -1,0 +1,385 @@
+/* Colors carry meaning only for actions, players and values; everything else is gray. */
+:root {
+  color-scheme: dark;
+  --page: #0e1012;
+  --panel: #15171a;
+  --raised: #1e2125;
+  --hover: #262a2f;
+  --field: #0f1113;
+  --line: #2a2e33;
+  --line-strong: #434950;
+  --text: #eceef0;
+  --muted: #a5abb3;
+  --faint: #7d848d;
+  --strong: #eceef0;
+  --on-strong: #121417;
+  --focus: #aeb6c0;
+
+  --fold: #3b7fd4;
+  --call: #27b28a;
+  --range: #8a929c;
+  --player-1: #c98a1b;
+  --player-2: #9085e9;
+  --player-3: #d55181;
+  --heat-low: #29241b;
+  --heat-high: #e2a02c;
+  --heat-text: #ffffff;
+  --cold: #7d70dd;
+
+  --good: #35b98f;
+  --bad: #ff8f87;
+  --suit-s: #eceef0;
+  --suit-h: #ff7a74;
+  --suit-d: #6fa8f0;
+  --suit-c: #4fc795;
+
+  --radius: 6px;
+  --shadow: 0 12px 40px rgb(0 0 0 / 55%);
+  font:
+    14px/1.45 system-ui,
+    'Segoe UI',
+    Roboto,
+    'Helvetica Neue',
+    sans-serif;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --page: #f1f2f4;
+  --panel: #ffffff;
+  --raised: #f3f4f6;
+  --hover: #e7e9ec;
+  --field: #ffffff;
+  --line: #dcdfe3;
+  --line-strong: #a8aeb6;
+  --text: #191b1e;
+  --muted: #585e66;
+  --faint: #757c85;
+  --strong: #1c1f23;
+  --on-strong: #ffffff;
+  --focus: #4a5058;
+
+  --fold: #2f78c4;
+  --call: #1a9e78;
+  --range: #8a929c;
+  --player-1: #b87408;
+  --player-2: #5f4bcf;
+  --player-3: #c23c78;
+  --heat-low: #f8f0df;
+  --heat-high: #d08a10;
+  --heat-text: #191b1e;
+  --cold: #7a6be0;
+
+  --good: #0f7a5a;
+  --bad: #b3261e;
+  --suit-s: #191b1e;
+  --suit-h: #c62828;
+  --suit-d: #1f66c1;
+  --suit-c: #12805c;
+  --shadow: 0 12px 40px rgb(20 24 30 / 22%);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 340px;
+  background: var(--page);
+  color: var(--text);
+}
+
+h1,
+h2,
+h3,
+p,
+dl,
+dd,
+fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+h1 {
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+h2 {
+  font-size: 15px;
+  font-weight: 650;
+}
+
+h3 {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+a {
+  color: inherit;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* Buttons */
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font-weight: 550;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.button:disabled {
+  border-color: var(--line);
+  color: var(--faint);
+}
+
+.button.strong {
+  border-color: var(--strong);
+  background: var(--strong);
+  color: var(--on-strong);
+}
+
+.button.strong:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--strong) 88%, var(--page));
+}
+
+.button.strong:disabled {
+  border-color: var(--line);
+  background: var(--raised);
+  color: var(--faint);
+}
+
+.button.small {
+  min-height: 26px;
+  padding: 0 9px;
+  font-size: 13px;
+}
+
+.button.danger {
+  color: var(--bad);
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.link:hover {
+  color: var(--text);
+}
+
+/* One of several choices */
+.segments {
+  display: inline-flex;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.segments button {
+  flex: none;
+  min-height: 30px;
+  padding: 0 11px;
+  border: 0;
+  border-right: 1px solid var(--line);
+  background: none;
+  color: var(--muted);
+}
+
+.segments button:last-child {
+  border-right: 0;
+}
+
+.segments button:hover {
+  color: var(--text);
+}
+
+.segments button[aria-pressed='true'],
+.segments button[aria-selected='true'],
+.segments button[aria-checked='true'] {
+  background: var(--hover);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.segments button:focus-visible {
+  outline-offset: -3px;
+}
+
+/* Fields */
+input[type='text'],
+input[type='number'],
+input[type='search'],
+select,
+textarea {
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--field);
+}
+
+input[type='number'] {
+  appearance: textfield;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--faint);
+}
+
+input:disabled,
+select:disabled {
+  border-color: var(--line);
+  color: var(--faint);
+}
+
+input[aria-invalid='true'],
+textarea[aria-invalid='true'] {
+  border-color: var(--bad);
+}
+
+input[type='checkbox'],
+input[type='radio'],
+input[type='range'] {
+  accent-color: var(--strong);
+}
+
+label.check {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.panel {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.problem {
+  color: var(--bad);
+}
+
+.nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tables */
+table.data {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+table.data th {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 550;
+  text-align: right;
+  white-space: nowrap;
+}
+
+table.data td {
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+}
+
+table.data tr:last-child td {
+  border-bottom: 0;
+}
+
+table.data th:first-child,
+table.data td:first-child {
+  text-align: left;
+}
+
+.swatch {
+  display: inline-block;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .button,
+  .segments button {
+    transition: background-color 0.12s;
+  }
+}
+
+/* The grid of hands is dark enough in both themes for white labels on every color. */
+:root {
+  --cell: #2b3036;
+  --cell-off: #191c1f;
+  --cell-off-text: #6d747d;
+}
+
+:root[data-theme='light'] {
+  --cell: #6a727b;
+  --cell-off: #e3e6e9;
+  --cell-off-text: #747b84;
+}

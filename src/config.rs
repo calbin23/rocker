@@ -7,6 +7,17 @@ use crate::betting::MAX_PLAYERS;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Configurations to start from, with a name for each.
+pub const EXAMPLES: [(&str, &str); 7] = [
+    ("heads-up", include_str!("../examples/heads-up.toml")),
+    ("six-max", include_str!("../examples/six-max.toml")),
+    ("nine-max", include_str!("../examples/nine-max.toml")),
+    ("push-fold", include_str!("../examples/push-fold.toml")),
+    ("icm", include_str!("../examples/icm.toml")),
+    ("flop", include_str!("../examples/flop.toml")),
+    ("multiway", include_str!("../examples/multiway.toml")),
+];
+
 /// Internal chip resolution: every amount is an integer number of 1/1000 big blinds.
 pub const UNITS_PER_BB: f64 = 1000.0;
 
@@ -85,7 +96,7 @@ pub struct IcmConfig {
 pub struct RakeConfig {
     pub percent: f64,
     /// Largest rake taken from one pot (same units as the stacks).
-    #[serde(default = "f64_max")]
+    #[serde(default = "f64_max", skip_serializing_if = "is_f64_max")]
     pub cap: f64,
     /// No rake when the hand ends before a flop is dealt.
     #[serde(default = "yes")]
@@ -236,6 +247,9 @@ fn one() -> f64 {
 }
 fn f64_max() -> f64 {
     f64::MAX
+}
+fn is_f64_max(x: &f64) -> bool {
+    *x == f64::MAX
 }
 fn yes() -> bool {
     true
@@ -461,6 +475,9 @@ impl Config {
                 if !spot.names.is_empty() && spot.names.len() != n {
                     return Err(format!("[spot] has {n} stacks but {} names", spot.names.len()));
                 }
+                if let Some(name) = spot.names.iter().enumerate().find_map(|(i, a)| spot.names[..i].contains(a).then_some(a)) {
+                    return Err(format!("[spot] has two players called '{name}'"));
+                }
                 positive("stacks", &spot.stacks)?;
                 positive("the pot", &[spot.pot])?;
                 positive("the big blind", &[spot.big_blind])?;
@@ -583,6 +600,14 @@ mod tests {
     }
 
     #[test]
+    fn examples_are_sound() {
+        for (name, text) in EXAMPLES {
+            assert!(Config::from_toml(text).is_ok(), "{name}");
+            assert!(text.starts_with("# "), "{name} says what it is");
+        }
+    }
+
+    #[test]
     fn mistakes_are_rejected() {
         for bad in [
             "",
@@ -593,6 +618,7 @@ mod tests {
             "[game]\nstacks = [100, 100]\n[preflop]\nopen_by_position = { XX = [\"3bb\"] }",
             "[game]\nstacks = [100, 100]\n[abstraction]\nriver = 0",
             "[game]\nstacks = [100, 100]\n[icm]\npayouts = [2, 1]\nbounties = [1]",
+            "[spot]\nboard = \"AsKsQs\"\npot = 5\nstacks = [10, 10]\nranges = [\"AA\", \"KK\"]\nnames = [\"BB\", \"BB\"]",
         ] {
             assert!(Config::from_toml(bad).is_err(), "{bad}");
         }

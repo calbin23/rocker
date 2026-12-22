@@ -15,6 +15,7 @@ pub mod payoff;
 pub mod range;
 pub mod rng;
 pub mod sampled;
+pub mod server;
 pub mod simd;
 pub mod solve;
 pub mod store;

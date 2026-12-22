@@ -9,6 +9,7 @@ A GTO solver for no-limit hold'em, written in Rust.
 - **ICM** with any prizes and field size, and knockout bounties
 - **Stored solves** that can be looked at, resumed after an interruption, or refined spot by spot
 - Two engines: one solves heads-up spots **exactly**, the other handles everything else by sampling
+- **Command line and graphical interface**, which runs in the browser and shows strategies on a grid
 
 ## Quick start
 
@@ -29,6 +30,31 @@ roker view flop.rkr "x b33% c x" --board 5c --hand AQs
 The first solve that starts preflop has to group all postflop hands. That takes about 20 seconds
 and 400 MB in `~/.cache/roker` (or `$ROKER_CACHE`), where later solves find the result.
 
+## Graphical interface
+
+The interface becomes part of the program if it is built first, which takes
+[Node.js](https://nodejs.org) 22.12 or later:
+
+```sh
+cd ui && npm ci && npm run build && cd ..
+cargo build --release
+roker serve                        # then open http://localhost:8118
+```
+
+- **New solve** sets up a hand or a spot: players, stacks, ranges, bet sizes, prizes and rake. The
+  size of the solve is shown all the time, and everything can be edited as a configuration file too.
+- **Solves** shows the progress of the solve that is running, the queue behind it, and all stored
+  solves. These can be continued, tested, renamed, reduced to their strategies or deleted.
+- **Study** goes through a solve action by action. The grid shows strategies, ranges, values or
+  equities; next to it are single combinations, made hands and draws, and comparisons of all flops
+  or next cards. Any postflop spot can be passed on to *New solve*, to refine it. Keys: `1` to `9`
+  take an action, `←` goes back, and `Esc` clears the selection.
+- **Tools** calculates the equity of ranges and the value of stacks in prize money.
+
+Solves are stored in the folder `solves`, unless `roker serve FOLDER` names another one, and are the
+same files that the command line uses. Only programs on the same computer can connect. Ctrl-C stops
+the server and stores the solve that is running.
+
 ## Commands
 
 | Command | What it does |
@@ -39,6 +65,7 @@ and 400 MB in `~/.cache/roker` (or `$ROKER_CACHE`), where later solves find the 
 | `spot FILE LINE` | Writes a point of a solve as a configuration of its own, to solve it again with more bet sizes or exactly. |
 | `estimate`, `info`, `compact`, `example` | Size of a solve before starting it, content of a file, a much smaller file for looking only, example configurations. |
 | `equity`, `icm` | All-in equity of ranges, prize equity of stacks. |
+| `serve FOLDER` | Starts the graphical interface. `--port` sets another port than 8118. |
 
 A line lists actions separated by spaces: `f` fold, `x` check, `c` call, `a` all-in, and `b` or `r`
 with the total bet in big blinds (`r2.5`) or as a share of the pot (`b50%`). The closest size in the
@@ -88,7 +115,7 @@ the pot on every street until all-in (`geo`), and `allin`.
 | `[preflop]` | `limp` (`"sb"`; or `"none"`, `"all"`), `open` (`2.5bb+1bb`), `open_by_position` (e.g. `{ SB = ["3bb"] }`), `3bet` (`3x+1x`), `3bet_oop` (`4x+1x`), `4bet` (`2.3x`), `4bet_oop`, `5bet` (`allin`), `max_flop_players` (3), `cold_call_raises` (1: players with no money in may call up to this many raises), `allin_below` (20: always offer all-in up to this stack), `allin_threshold` (0.5: raises of more than this share of the stack become all-in) |
 | `[postflop]` | `bet` (`50%`), `raise` (`60%`), `donk` (same as `bet`; `[]` for none), `max_raises` (2 per street), `allin_spr` (1.5: always offer all-in up to this stack-to-pot ratio), `allin_threshold` (0.67). Subsections `flop`, `turn`, `river` and `multiway` can override the first four. |
 | `[icm]` | `payouts`, `others` (stacks at other tables), `field` (`[[100, 25]]` for 100 more players with 25 each), `bounties` (paid at once for knocking out each player) |
-| `[rake]` | `percent`, `cap`, `no_flop_no_drop` (true) |
+| `[rake]` | `percent`, `cap` (none), `no_flop_no_drop` (true) |
 | `[abstraction]` | Hand groups on `flop`, `turn` and `river` for the sampling engine (1024, 512 and 256 preflop; 512 made for the board in a spot, where 0 keeps all hands apart) |
 | `[solve]` | `engine` (`"auto"`, `"exact"`, `"sampling"`), `target` (0.3 percent of the pot, exact engine), `time` in seconds (5 minutes for the sampling engine), `max_iterations` (1000), `max_deals`, `threads` (all), `max_memory` in GiB (85% of what is free), `checkpoint` (saves every 300 seconds), `compress` (16-bit tables, chosen by the target), `seed` |
 
@@ -171,10 +198,18 @@ in percent of the pot, as geometric means over 15 turn spots:
 ```sh
 cargo test                # includes comparisons with slow reference implementations
 cargo clippy --all-targets
+
+cd ui
+npm run dev               # the interface with live updates on port 5173; needs `roker serve`
+npm run check             # types
+npm test
 ```
 
 The library behind the command line starts in [src/solve.rs](src/solve.rs) (set up and run a solve),
-[src/view.rs](src/view.rs) (read results) and [src/store.rs](src/store.rs) (files).
+[src/view.rs](src/view.rs) (read results) and [src/store.rs](src/store.rs) (files). The server is in
+[src/server](src/server): [desk.rs](src/server/desk.rs) runs the solves and
+[api.rs](src/server/api.rs) answers the interface, which is written in Svelte and TypeScript and
+lives in [ui](ui).
 
 ## Literature
 

@@ -124,6 +124,8 @@ impl Solver {
         self.for_deals(0..deals, self.options.seed ^ 0xBE57, &self.cards, task, stop, || (), |walker, d, _| {
             walker.task.weights = [(d + 1) as f32 * 1e-3, 0.0];
             walker.traverse(hero);
+            // This can take minutes; let short questions about the solution go first.
+            rayon::yield_local();
         });
         task.learn = None;
         let best = StrategySource::Best { regrets, otherwise: &self.sums };

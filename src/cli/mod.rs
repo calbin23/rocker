@@ -20,7 +20,7 @@ mod solve;
 
 use clap::{Args, Parser, Subcommand};
 use roker::cards::{Card, NUM_COMBOS, parse_cards};
-use roker::config::Config;
+use roker::config::{Config, EXAMPLES};
 use roker::range::Range;
 use roker::solve::Solution;
 use roker::store::Header;
@@ -69,6 +69,14 @@ enum Command {
         file: PathBuf,
         #[arg(short, long)]
         output: PathBuf,
+    },
+    /// Start the graphical interface, to be used in a web browser
+    Serve {
+        /// Where the solves are stored
+        #[arg(default_value = "solves")]
+        folder: PathBuf,
+        #[arg(long, default_value_t = 8118)]
+        port: u16,
     },
     /// Print an example configuration
     Example {
@@ -181,13 +189,14 @@ pub fn run() -> ExitCode {
         Command::Verify { file, time, threads } => verify(&file, time, threads),
         Command::Info { file } => Header::read(&file).map(|h| show::header(&h, std::fs::metadata(&file).map_or(0, |m| m.len()))),
         Command::Estimate { config } => read_config(&config).and_then(|c| {
-            let forecast = roker::solve::forecast(&c)?;
+            let forecast = roker::solve::forecast(&c, 0)?;
             say!("{}", Solution::title(&c));
             show::forecast(&forecast);
             Ok(())
         }),
         Command::Spot { file, at, output } => spot(&file, &at, output),
         Command::Compact { file, output } => Solution::load(&file, None, &note).and_then(|s| s.save(&output, true)),
+        Command::Serve { folder, port } => roker::server::run(&folder, port, note),
         Command::Example { name } => example(&name),
         Command::Icm { payouts, stacks, others } => icm(&payouts, &stacks, &others),
         Command::Equity { ranges, board, samples } => equity(&ranges, &board, samples),
@@ -247,16 +256,6 @@ fn spot(file: &Path, at: &At, output: Option<PathBuf>) -> Result<(), String> {
         }
     }
 }
-
-const EXAMPLES: [(&str, &str); 7] = [
-    ("heads-up", include_str!("../../examples/heads-up.toml")),
-    ("six-max", include_str!("../../examples/six-max.toml")),
-    ("nine-max", include_str!("../../examples/nine-max.toml")),
-    ("push-fold", include_str!("../../examples/push-fold.toml")),
-    ("icm", include_str!("../../examples/icm.toml")),
-    ("flop", include_str!("../../examples/flop.toml")),
-    ("multiway", include_str!("../../examples/multiway.toml")),
-];
 
 fn example(name: &str) -> Result<(), String> {
     match EXAMPLES.iter().find(|(n, _)| *n == name) {

@@ -76,11 +76,7 @@ pub fn run(options: Options) -> Result<(), String> {
     };
     if resume {
         // Limits that have been reached would end the solve at once.
-        solution.limits.seconds = f64::INFINITY;
-        if options.time.is_none() && matches!(solution.solver, Solver::Sampling(_)) {
-            solution.limits.seconds = solution.seconds + solution.config.solve.time.max(300.0);
-        }
-        solution.limits.steps = u64::MAX;
+        solution.go_on(options.time.map(|t| t.as_secs_f64()));
     }
     if let Some(target) = options.target {
         solution.limits.target = target;
@@ -165,43 +161,21 @@ pub fn run(options: Options) -> Result<(), String> {
 
 /// Prints how much each player could gain against the strategies of the others.
 pub fn verify(solution: &Solution, time: Duration) -> Result<(), String> {
-    say!("{}", Solution::title(&solution.config));
-    let pot = solution.starting_pot();
-    let names = &solution.tree.rules.names;
     let unit = solution.payoffs.unit();
-    match &solution.solver {
-        Solver::Sampling(s) => {
-            if s.payoffs.num_players != names.len() {
-                return Err("damaged solve".into());
-            }
-            say!("training a counter-strategy per player; the true gain can be a little larger\n");
-            say!("{:<8} {:>18} {:>22}", "", format!("EV ({unit})"), "gain by deviating");
-            let mut total = 0.0;
-            for (p, name) in names.iter().enumerate() {
-                let start = Instant::now();
-                let share = time / names.len() as u32;
-                let d = s.best_response(p, u64::MAX, 200_000, &|| start.elapsed() > share)?;
-                let percent = if unit == "bb" { format!(" = {:.2}% of the pot", d.gain.mean / pot * 100.0) } else { String::new() };
-                say!(
-                    "{name:<8} {:>9.4} ± {:.4} {:>11.4} ± {:.4}{percent}",
-                    d.ev.mean, d.ev.error, d.gain.mean, d.gain.error
-                );
-                total += d.gain.mean;
-            }
-            say!("\nmean gain {:.4} {unit}", total / names.len() as f64);
-        }
-        exact => {
-            let e = match exact {
-                Solver::Exact16(s) => s.evaluate(),
-                Solver::Exact32(s) => s.evaluate(),
-                Solver::Sampling(_) => unreachable!(),
-            };
-            say!("{:<8} {:>12} {:>20}", "", format!("EV ({unit})"), "best response gains");
-            for p in 0..2 {
-                say!("{:<8} {:>12.4} {:>20.4}", names[p], e.ev[p], e.best_response[p] - e.ev[p]);
-            }
-            say!("\nexploitability {:.4} {unit}", e.exploitability());
-        }
+    let pot = solution.starting_pot();
+    let sampling = matches!(solution.solver, Solver::Sampling(_));
+    say!("{}", Solution::title(&solution.config));
+    if sampling {
+        say!("training a counter-strategy per player; the true gain can be a little larger");
     }
+    let g = solution.measure_gains(time, &|| false)?;
+    say!("\n{:<8} {:>18} {:>22}", "", format!("EV ({unit})"), "gain by deviating");
+    let error = |e: f64| if sampling { format!(" ± {e:.4}") } else { String::new() };
+    for (p, name) in solution.tree.rules.names.iter().enumerate() {
+        let percent = if unit == "bb" { format!(" = {:.2}% of the pot", g.gain[p] / pot * 100.0) } else { String::new() };
+        let (ev, gain) = (format!("{:.4}{}", g.ev[p], error(g.ev_error[p])), format!("{:.4}{}", g.gain[p], error(g.gain_error[p])));
+        say!("{name:<8} {ev:>18} {gain:>22}{percent}");
+    }
+    say!("\nmean gain {:.4} {unit}", g.gain.iter().map(|g| g.max(0.0)).sum::<f64>() / g.gain.len() as f64);
     Ok(())
 }

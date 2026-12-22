@@ -1,2 +1,5 @@
 /target
+/solves
 *.rkr
+node_modules
+/ui/dist

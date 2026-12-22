@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 pub const MAX_NODES: usize = 50_000_000;
 /// Time limit of the sampling engine if none is given: it cannot tell when it is done.
 const DEFAULT_SAMPLING_SECONDS: f64 = 300.0;
+/// Entries of a solve's history before it is thinned out.
+const MAX_HISTORY: usize = 400;
 /// 16-bit tables cannot get much closer to equilibrium than half of this, in percent of the pot.
 const FULL_PRECISION_BELOW: f64 = 0.1;
 
@@ -69,6 +71,19 @@ pub struct Progress {
     pub exploitability: Option<f64>,
 }
 
+/// What the players could gain on average by deviating from the average strategies while the
+/// others stick to them. The exact engine knows it; the sampling engine trains a response for
+/// every player, and the best one can gain a little more than that.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Gains {
+    /// Steps behind the strategies that were tested.
+    pub steps: u64,
+    pub ev: Vec<f64>,
+    pub ev_error: Vec<f64>,
+    pub gain: Vec<f64>,
+    pub gain_error: Vec<f64>,
+}
+
 /// When to stop. All limits count from the start of the solve, not from when it was resumed.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -96,6 +111,8 @@ pub struct Solution {
     pub history: Vec<Progress>,
     /// Expected payoffs of the average strategies, measured when the solve last stopped.
     pub result: Option<Progress>,
+    /// What deviating was worth when it was last tested.
+    pub gains: Option<Gains>,
     pub seconds: f64,
     /// False if only the average strategies were kept, so solving cannot go on.
     pub resumable: bool,
@@ -129,16 +146,22 @@ pub fn read_spot(spot: &SpotConfig) -> Result<(Vec<Card>, Vec<Range>), String> {
     Ok((board, ranges.collect::<Result<_, _>>()?))
 }
 
-/// Memory that is free for use right now.
-fn available_memory() -> Option<u64> {
-    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let line = info.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
+/// Bytes from one of the kernel's lists, which count in units of 1024.
+fn kernel_count(list: &str, name: &str) -> Option<u64> {
+    let text = std::fs::read_to_string(list).ok()?;
+    let line = text.lines().find_map(|l| l.strip_prefix(name))?;
     Some(line.trim().split(' ').next()?.parse::<u64>().ok()? * 1024)
 }
 
-fn memory_limit(config: &Config) -> Option<u64> {
+/// Memory that this program holds at the moment, apart from files.
+pub fn held_memory() -> u64 {
+    kernel_count("/proc/self/status", "RssAnon:").unwrap_or(0)
+}
+
+/// Memory that a solve may use if `returned` bytes are given back before it starts.
+fn memory_limit(config: &Config, returned: u64) -> Option<u64> {
     match config.solve.max_memory {
-        0.0 => available_memory().map(|b| (b as f64 * 0.85) as u64),
+        0.0 => kernel_count("/proc/meminfo", "MemAvailable:").map(|free| ((free + returned) as f64 * 0.85) as u64),
         gib => Some((gib * (1u64 << 30) as f64) as u64),
     }
 }
@@ -214,6 +237,20 @@ impl Setup {
     }
 }
 
+/// Why a solve did not get the engine that suits it best, if that is so.
+pub fn compromise(config: &Config, chosen: Kind) -> Option<&'static str> {
+    let heads_up_spot = config.spot.as_ref().is_some_and(|s| s.ranges.len() == 2);
+    match chosen {
+        Kind::Sampling if heads_up_spot && config.solve.engine == Engine::Auto => {
+            Some("the exact engine would have needed too much memory")
+        }
+        Kind::Exact16 if config.solve.target < FULL_PRECISION_BELOW && config.solve.compress.is_none() => {
+            Some("32-bit tables would have needed too much memory, and 16 bits are good for about 0.05% of the pot")
+        }
+        _ => None,
+    }
+}
+
 fn too_large(needed: u64, limit: u64) -> String {
     format!(
         "this solve needs {} of memory but may only use {}. Use fewer bet sizes or raises, fewer buckets or a smaller \
@@ -238,14 +275,15 @@ fn sampling_bytes(config: &Config, first_street: u8, stats: &TreeStats) -> u64 {
         .sum()
 }
 
-/// What a solve of this configuration would involve.
-pub fn forecast(config: &Config) -> Result<Forecast, String> {
+/// What a solve of this configuration would involve if `returned` bytes of memory are given back
+/// before it starts.
+pub fn forecast(config: &Config, returned: u64) -> Result<Forecast, String> {
     let rules = Rules::new(config)?;
     let stats = Tree::measure(&rules, MAX_NODES as u64);
     if stats.nodes >= MAX_NODES as u64 {
         return Err(format!("the betting tree has more than {MAX_NODES} nodes; use fewer sizes, raises or callers"));
     }
-    let limit = memory_limit(config);
+    let limit = memory_limit(config, returned);
     let fits = |bytes: u64| limit.is_none_or(|l| bytes <= l);
     let notes = RefCell::new(Vec::new());
     let done = |engine, bytes| Forecast {
@@ -264,7 +302,17 @@ pub fn forecast(config: &Config) -> Result<Forecast, String> {
             _ => Ok(done("sampling", sampling)),
         };
     }
-    Ok(match Setup::new(config)?.plan(config, limit, &|text| notes.borrow_mut().push(text.to_string()))? {
+    let setup = Setup::new(config)?;
+    let plan = match setup.plan(config, limit, &|text| notes.borrow_mut().push(text.to_string())) {
+        // Too large, unless it fails again: the size tells more than an error.
+        Err(_) if config.solve.engine == Engine::Exact => {
+            let mut smallest = config.clone();
+            smallest.solve.compress.get_or_insert(true);
+            setup.plan(&smallest, None, &|_| {})?
+        }
+        plan => plan?,
+    };
+    Ok(match plan {
         Plan::Exact { prepared, full: true } => done("exact, 32-bit", prepared.table_bytes::<f32>() as u64),
         Plan::Exact { prepared, full: false } => done("exact, 16-bit", prepared.table_bytes::<Half>() as u64),
         Plan::Sampling => done("sampling", sampling),
@@ -323,7 +371,7 @@ impl Solution {
     /// Sets up a new solve. `note` is told about slow steps and automatic choices.
     pub fn new(config: &Config, note: &dyn Fn(&str)) -> Result<Solution, String> {
         let setup = Setup::new(config)?;
-        let limit = memory_limit(config);
+        let limit = memory_limit(config, 0);
         let solver = match setup.plan(config, limit, note)? {
             Plan::Exact { prepared, full: true } => Solver::Exact32(prepared.solver()?),
             Plan::Exact { prepared, full: false } => Solver::Exact16(prepared.solver()?),
@@ -353,6 +401,7 @@ impl Solution {
             solver,
             history: Vec::new(),
             result: None,
+            gains: None,
             seconds: 0.0,
             resumable: true,
             stored_steps: 0,
@@ -368,7 +417,7 @@ impl Solution {
         cards: impl FnOnce(&Rules) -> Result<CardModel, String>,
     ) -> Result<Solution, String> {
         let setup = Setup::new(config)?;
-        let limit = memory_limit(config);
+        let limit = memory_limit(config, 0);
         let check = |bytes: usize| {
             // Regret tables are not touched if there is nothing to put into them.
             let needed = if only_strategies { bytes / 2 } else { bytes } as u64;
@@ -448,6 +497,47 @@ impl Solution {
         }
     }
 
+    /// Lifts the limits that a stored solve has reached, so that it can go on. `more` is the time
+    /// it gets in addition; the exact engine does not need one, as it stops at its target.
+    pub fn go_on(&mut self, more: Option<f64>) {
+        self.limits.steps = u64::MAX;
+        self.limits.seconds = match (more, &self.solver) {
+            (Some(more), _) => self.seconds + more,
+            (None, Solver::Sampling(_)) => self.seconds + self.config.solve.time.max(DEFAULT_SAMPLING_SECONDS),
+            (None, _) => f64::INFINITY,
+        };
+    }
+
+    /// Finds out what deviating is worth. The sampling engine needs `time` for it.
+    pub fn measure_gains(&self, time: Duration, stop: &(dyn Fn() -> bool + Sync)) -> Result<Gains, String> {
+        let mut g = Gains { steps: self.steps(), ev: vec![], ev_error: vec![], gain: vec![], gain_error: vec![] };
+        let mut add = |ev: Estimate, gain: Estimate| {
+            g.ev.push(ev.mean);
+            g.ev_error.push(ev.error);
+            g.gain.push(gain.mean);
+            g.gain_error.push(gain.error);
+        };
+        let players = self.tree.rules.num_players;
+        match &self.solver {
+            Solver::Sampling(s) => {
+                for p in 0..players {
+                    let start = Instant::now();
+                    let share = time / players as u32;
+                    let d = s.best_response(p, u64::MAX, 200_000, &|| start.elapsed() > share || stop())?;
+                    add(d.ev, d.gain);
+                }
+            }
+            exact => {
+                let e = dispatch!(exact, e => e.evaluate(), _s => unreachable!());
+                for p in 0..players {
+                    let known = |mean: f64| Estimate { mean, error: 0.0 };
+                    add(known(e.ev[p]), known(e.best_response[p] - e.ev[p]));
+                }
+            }
+        }
+        Ok(g)
+    }
+
     /// Works for about as long as `slice`, or until `stop` says so or a limit is reached.
     pub fn advance(&mut self, slice: Duration, stop: &(dyn Fn() -> bool + Sync)) -> Option<Finish> {
         assert!(self.resumable, "only the strategies are left of this solve");
@@ -521,16 +611,30 @@ impl Solution {
 
     fn remember(&mut self, entry: Progress) {
         self.history.push(entry);
-        if self.history.len() > 400 {
-            // Thin out evenly; the newest entry stays.
-            let last = self.history.len() - 1;
-            let mut i = 0;
-            self.history.retain(|_| {
-                i += 1;
-                (last + 1 - i).is_multiple_of(2)
-            });
+        if self.history.len() > MAX_HISTORY {
+            self.history = thinned(&self.history);
         }
     }
+}
+
+/// Every second entry, standing for the one before it as well.
+fn thinned(history: &[Progress]) -> Vec<Progress> {
+    let mut before = 0;
+    let pairs = history.chunks(2).map(|pair| {
+        let last = pair.last().unwrap();
+        let mut entry = last.clone();
+        // What was made while learning is a mean over the deals since the entry before.
+        if pair.len() == 2 && last.exploitability.is_none() {
+            let [a, b] = [pair[0].steps - before, last.steps - pair[0].steps].map(|n| n as f64 / (last.steps - before).max(1) as f64);
+            for p in 0..entry.ev.len() {
+                entry.ev[p] = a * pair[0].ev[p] + b * last.ev[p];
+                entry.error[p] = (a * pair[0].error[p]).hypot(b * last.error[p]);
+            }
+        }
+        before = last.steps;
+        entry
+    });
+    pairs.collect()
 }
 
 fn progress(seconds: f64, steps: u64, ev: &[Estimate]) -> Progress {
@@ -550,4 +654,59 @@ pub enum Kind {
     Exact16,
     Exact32,
     Sampling,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thinning_keeps_the_means() {
+        let entry = |steps, ev, error| Progress { seconds: steps as f64, steps, ev: vec![ev], error: vec![error], exploitability: None };
+        let history = [entry(10, 1.0, 0.3), entry(40, 2.0, 0.4), entry(50, 7.0, 1.0)];
+        let short = thinned(&history);
+        assert_eq!(short.iter().map(|e| e.steps).collect::<Vec<_>>(), [40, 50]);
+        // A quarter of the deals up to step 40 made 1, the others 2.
+        assert!((short[0].ev[0] - 1.75).abs() < 1e-12 && (short[0].error[0] - 0.075f64.hypot(0.3)).abs() < 1e-12);
+        assert_eq!(short[1].ev, [7.0]);
+        let exact = history.map(|e| Progress { exploitability: Some(1.0), ..e });
+        assert_eq!(thinned(&exact)[0].ev, [2.0]);
+    }
+
+    #[test]
+    fn forecasts_tell_the_size_of_what_does_not_fit() {
+        let forecast = |engine: &str, memory: f64| {
+            let spot = "[spot]\nboard = \"Qs7h2dKc\"\npot = 6\nstacks = [50, 50]\nranges = [\"77+,ATs+\", \"22+,A2s+\"]\n";
+            let setup = format!("{spot}[solve]\nengine = \"{engine}\"\nmax_memory = {memory}\n");
+            super::forecast(&Config::from_toml(&setup).unwrap(), 0).unwrap()
+        };
+        let plenty = forecast("exact", 4.0);
+        assert!(plenty.fits && plenty.engine.starts_with("exact"));
+        let little = forecast("exact", 1e-5);
+        assert!(!little.fits && little.engine == "exact, 16-bit" && little.table_bytes > little.limit_bytes.unwrap());
+        // The other engine takes over if it may.
+        let auto = forecast("auto", 1e-3);
+        assert!(auto.engine == "sampling" && auto.notes.len() == 1);
+    }
+
+    #[test]
+    fn compromises_are_explained() {
+        let why = |solve: &str, chosen| {
+            let spot = "[spot]\nboard = \"Qs7h2dKc\"\npot = 6\nstacks = [50, 50]\nranges = [\"77+,ATs+\", \"22+,A2s+\"]\n";
+            super::compromise(&Config::from_toml(&format!("{spot}[solve]\n{solve}\n")).unwrap(), chosen).is_some()
+        };
+        assert!(why("", Kind::Sampling) && !why("engine = \"sampling\"", Kind::Sampling));
+        assert!(why("target = 0.01", Kind::Exact16) && !why("target = 0.01\ncompress = true", Kind::Exact16));
+        assert!(!why("", Kind::Exact16) && !why("target = 0.01", Kind::Exact32));
+    }
+
+    #[test]
+    fn memory_that_is_given_back_counts_as_free() {
+        let config = Config::from_toml("[game]\nstacks = [10, 10]\n[preflop]\nopen = \"allin\"\nlimp = \"none\"\n").unwrap();
+        let Some(now) = super::memory_limit(&config, 0) else { return };
+        // Other programs use more or less memory all the time, but not that much.
+        assert!(super::memory_limit(&config, 1 << 50).unwrap() > now + (1 << 49));
+        let held = std::hint::black_box(vec![1u8; 200 << 20]);
+        assert!(super::held_memory() >= held.len() as u64);
+    }
 }

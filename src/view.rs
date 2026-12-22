@@ -2,6 +2,7 @@
 
 use crate::betting::{Action, PREFLOP, State, format_bb};
 use crate::cards::*;
+use crate::category::categorize;
 use crate::config::{Config, SpotConfig, UNITS_PER_BB};
 use crate::equity::hand_equities;
 use crate::range::Range;
@@ -35,7 +36,13 @@ pub struct View {
     pub unit: &'static str,
     /// Typical standard error of the hand values, if they were sampled.
     pub ev_error: Option<f64>,
+    /// Made hand and draw of every combo that is possible on the board, as positions in
+    /// [`Made::ALL`] and [`Draw::ALL`]; [`IMPOSSIBLE`] for the rest. Empty before the flop.
+    pub made: Vec<u8>,
+    pub draws: Vec<u8>,
 }
+
+pub const IMPOSSIBLE: u8 = u8::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -93,6 +100,8 @@ pub struct Choice {
 #[derive(Clone, Debug, Serialize)]
 pub struct Offer {
     pub node: usize,
+    /// Cards on the table at that node; there may be some to deal first.
+    pub cards: usize,
     pub kind: &'static str,
     pub label: String,
     /// Chips that the action puts in, on top of what is there already.
@@ -170,6 +179,18 @@ fn likelihood(player: usize, others: impl IntoIterator<Item = usize>, reach: &[P
     weights
 }
 
+/// How long hand values may be estimated for, if they are not known.
+#[derive(Clone, Copy)]
+struct Effort<'a> {
+    time: Duration,
+    /// Cuts the estimate short.
+    stop: &'a (dyn Fn() -> bool + Sync),
+}
+
+impl Effort<'_> {
+    const NONE: Effort<'static> = Effort { time: Duration::ZERO, stop: &|| false };
+}
+
 /// Raw numbers from either engine. Values are payoffs since the start of the hand.
 struct Numbers {
     /// `[player][combo]`
@@ -208,13 +229,24 @@ impl Solution {
     /// Everything about a node. The sampling engine only estimates what hands are worth if it is
     /// given some time for it.
     pub fn view(&self, node: usize, board: &[Card], effort: Duration) -> Result<View, String> {
+        self.view_until(node, board, effort, &|| false)
+    }
+
+    /// As [`Self::view`], but the estimates are cut short once `stop` says so.
+    pub fn view_until(
+        &self,
+        node: usize,
+        board: &[Card],
+        effort: Duration,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<View, String> {
         let at = self.tree.nodes.get(node).ok_or("there is no such node")?;
         let board = self.board_at(node, board)?;
         let state = self.tree.state_at(node);
         let players = self.tree.rules.num_players;
         let active: Vec<usize> = state.players(state.active()).collect();
         let decision = at.kind == NodeKind::Decision;
-        let numbers = self.numbers(node, board, &active, effort)?;
+        let numbers = self.numbers(node, board, &active, Effort { time: effort, stop })?;
 
         let start = self.tree.rules.start_stacks;
         let invested = |p: usize| bb(start[p] - state.stack[p]);
@@ -271,6 +303,18 @@ impl Solution {
                 })
                 .collect(),
         };
+        let categories: Vec<(u8, u8)> = match board.len() {
+            0 => Vec::new(),
+            _ => (0..NUM_COMBOS)
+                .map(|c| {
+                    if COMBO_MASKS[c] & cards_mask(board) != 0 {
+                        return (IMPOSSIBLE, IMPOSSIBLE);
+                    }
+                    let (made, draw) = categorize(board, c);
+                    (made as u8, draw as u8)
+                })
+                .collect(),
+        };
         let held = |p: usize| ranges[p].iter().map(|&w| w as f64).sum::<f64>();
         Ok(View {
             node,
@@ -293,6 +337,8 @@ impl Solution {
             history: self.history_of(node),
             unit: self.payoffs.unit(),
             ev_error: numbers.error,
+            made: categories.iter().map(|c| c.0).collect(),
+            draws: categories.iter().map(|c| c.1).collect(),
         })
     }
 
@@ -307,7 +353,7 @@ impl Solution {
         (0..NUM_COMBOS).map(|c| if COMBO_MASKS[c] & dead == 0 { range.weights[c] } else { 0.0 }).collect()
     }
 
-    fn numbers(&self, node: usize, board: &[Card], active: &[usize], effort: Duration) -> Result<Numbers, String> {
+    fn numbers(&self, node: usize, board: &[Card], active: &[usize], effort: Effort) -> Result<Numbers, String> {
         let at = &self.tree.nodes[node];
         let decision = at.kind == NodeKind::Decision;
         let players = self.tree.rules.num_players;
@@ -345,7 +391,7 @@ impl Solution {
                 let mut rows = vec![0.0; actions * NUM_COMBOS];
                 s.strategy(node, board, &combos, &mut rows);
                 n.strategy = rows.chunks_exact(NUM_COMBOS).map(|r| r.to_vec()).collect();
-                if !effort.is_zero() {
+                if !effort.time.is_zero() {
                     self.sample_values(s, node, board, active, effort, &mut n);
                 }
             }
@@ -370,15 +416,16 @@ impl Solution {
         node: usize,
         board: &[Card],
         active: &[usize],
-        effort: Duration,
+        effort: Effort,
         n: &mut Numbers,
     ) {
         let hero = self.tree.nodes[node].player as usize;
         for &p in active {
             // The player to act gets half the time.
-            let share = if p == hero { effort / 2 } else { effort / 2 / (active.len() - 1).max(1) as u32 };
+            let share = if p == hero { effort.time / 2 } else { effort.time / 2 / (active.len() - 1).max(1) as u32 };
             let start = Instant::now();
-            let Ok(mut values) = s.values(node, board, p, u64::MAX, &|| start.elapsed() > share) else { return };
+            let enough = || start.elapsed() > share || (effort.stop)();
+            let Ok(mut values) = s.values(node, board, p, u64::MAX, &enough) else { return };
             for (mean, error) in values.mean.iter_mut().zip(&values.error) {
                 mean.iter_mut().zip(error).filter(|(_, e)| e.is_infinite()).for_each(|(m, _)| *m = f32::NAN);
             }
@@ -417,6 +464,7 @@ impl Solution {
                 let raised = to.map(|to| to - before - owed);
                 Offer {
                     node: child,
+                    cards: self.cards_at(child),
                     kind,
                     label: rules.describe(state, action),
                     amount: match (kind, to) {
@@ -480,7 +528,7 @@ impl Solution {
             .into_par_iter()
             .map(|i| {
                 let flop = index.board(i);
-                let numbers = self.numbers(node, flop, &[], Duration::ZERO)?;
+                let numbers = self.numbers(node, flop, &[], Effort::NONE)?;
                 let weights = likelihood(at.player as usize, 0..numbers.reach.len(), &numbers.reach);
                 Ok(Runout {
                     cards: flop.iter().rev().map(|c| c.to_string()).collect(),
@@ -516,7 +564,7 @@ impl Solution {
         let path = self.tree.path(node);
         let first = *path.iter().find(|&&n| self.tree.nodes[n].street == at.street).unwrap();
         let state = self.tree.state_at(first);
-        let numbers = self.numbers(first, board, &[], Duration::ZERO)?;
+        let numbers = self.numbers(first, board, &[], Effort::NONE)?;
         // Players act in the order in which they do after the flop.
         let mut order: Vec<usize> = Vec::new();
         let n = self.tree.rules.num_players;

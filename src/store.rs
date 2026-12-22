@@ -11,14 +11,15 @@ use crate::config::Config;
 use crate::exact::Schedule;
 use crate::sampled::{CardModel, Grouping};
 use crate::simd::BLOCK;
-use crate::solve::{Kind, Progress, Solution, Solver, dispatch, read_spot};
+use crate::solve::{Gains, Kind, Progress, Solution, Solver, dispatch, read_spot};
 use crate::table::{as_bytes, from_bytes};
 use crate::tree::Tree;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::fs::File;
+use std::io::{BufWriter, Read, Seek, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -47,6 +48,8 @@ pub struct Header {
     pub seconds: f64,
     pub history: Vec<Progress>,
     pub result: Option<Progress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gains: Option<Gains>,
     /// When the file was written, in seconds since 1970.
     pub saved: u64,
     pub nodes: u64,
@@ -198,6 +201,7 @@ impl Solution {
             seconds: self.seconds,
             history: self.history.clone(),
             result: self.result.clone(),
+            gains: self.gains.clone(),
             saved: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
             nodes: self.tree.nodes.len() as u64,
             tree: fingerprint(&self.tree),
@@ -206,29 +210,7 @@ impl Solution {
             block: BLOCK,
             sections: sections.iter().map(|s| s.name.clone()).collect(),
         };
-        let json = serde_json::to_vec(&header).map_err(|e| e.to_string())?;
-
-        let temporary = temporary(path);
-        let write = || -> std::io::Result<()> {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let mut out = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&temporary)?);
-            out.write_all(MAGIC)?;
-            out.write_all(&(json.len() as u64).to_le_bytes())?;
-            out.write_all(&json)?;
-            for s in &sections {
-                s.write(&mut out)?;
-            }
-            let file = out.into_inner().map_err(|e| e.into_error())?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&temporary, path)
-        };
-        write().map_err(|e| {
-            let _ = std::fs::remove_file(&temporary);
-            format!("cannot write {}: {e}", path.display())
-        })
+        header.write(path, |out| sections.iter().try_for_each(|s| s.write(out)))
     }
 
     /// Reads a stored solve. `threads` replaces the number of threads it was made with.
@@ -316,6 +298,7 @@ impl Solution {
         solution.resumable = header.resumable;
         solution.history = header.history.clone();
         solution.result = header.result.clone();
+        solution.gains = header.gains.clone();
         solution.seconds = header.seconds;
         solution.set_stored_steps(header.steps);
         Ok(solution)
@@ -330,13 +313,49 @@ fn temporary(path: &Path) -> PathBuf {
 
 impl Header {
     pub fn read(path: &Path) -> Result<Header, String> {
-        let mut file = std::fs::File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        let mut file = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
         let mut start = [0; 16];
         file.read_exact(&mut start).map_err(|_| format!("{} is not a stored solve", path.display()))?;
         let len = Self::length(&start).ok_or_else(|| format!("{} is not a stored solve", path.display()))?;
         let mut json = Vec::new();
         file.take(len as u64).read_to_end(&mut json).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         Self::parse(&json).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Writes a file with this header, replacing it only once everything is written.
+    fn write(&self, path: &Path, rest: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>) -> Result<(), String> {
+        let json = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        let temporary = temporary(path);
+        let write = || -> std::io::Result<()> {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut out = BufWriter::with_capacity(1 << 20, File::create(&temporary)?);
+            out.write_all(MAGIC)?;
+            out.write_all(&(json.len() as u64).to_le_bytes())?;
+            out.write_all(&json)?;
+            rest(&mut out)?;
+            let file = out.into_inner().map_err(|e| e.into_error())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&temporary, path)
+        };
+        write().map_err(|e| {
+            let _ = std::fs::remove_file(&temporary);
+            format!("cannot write {}: {e}", path.display())
+        })
+    }
+
+    /// Notes in a file what deviating from its strategies is worth.
+    pub fn note_gains(path: &Path, gains: Gains) -> Result<(), String> {
+        let mut header = Self::read(path)?;
+        header.gains = Some(gains);
+        let fail = |e: std::io::Error| format!("cannot read {}: {e}", path.display());
+        let mut file = File::open(path).map_err(fail)?;
+        let mut start = [0; 16];
+        file.read_exact(&mut start).map_err(fail)?;
+        file.seek_relative(Self::length(&start).unwrap_or(0) as i64).map_err(fail)?;
+        header.write(path, |out| std::io::copy(&mut file, out).map(|_| ()))
     }
 
     fn length(start: &[u8]) -> Option<usize> {
@@ -368,7 +387,7 @@ struct Archive {
 
 impl Archive {
     fn open(path: &Path) -> Result<Archive, String> {
-        let file = std::fs::File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        let file = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
         // SAFETY: files are replaced as a whole and never changed in place.
         let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let bad = |what: &str| format!("{}: {what}", path.display());
@@ -525,6 +544,19 @@ mod tests {
         check_resuming("local", &format!("{TURN}[abstraction]\nriver = 20\n{alone}"), [1500, 3000]);
         check_resuming("lossless", &format!("{TURN}[abstraction]\nriver = 0\n{alone}"), [1500, 3000]);
         check_resuming("push-fold", &format!("{PUSH_FOLD}{alone}"), [1500, 3000]);
+    }
+
+    #[test]
+    fn gains_are_noted_without_touching_the_rest() {
+        let file = Temporary::new("gains");
+        let mut solution = new(&format!("{TURN}[solve]\ntarget = 0\n"));
+        solve_to(&mut solution, 12);
+        solution.save(&file.0, false).unwrap();
+        let gains = solution.measure_gains(Duration::ZERO, &|| false).unwrap();
+        Header::note_gains(&file.0, gains.clone()).unwrap();
+        let again = load(&file.0).unwrap();
+        assert!(tables(&again) == tables(&solution));
+        assert_eq!(again.gains.unwrap().gain, gains.gain);
     }
 
     #[test]
