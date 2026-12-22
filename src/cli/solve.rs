@@ -76,7 +76,7 @@ pub fn run(options: Options) -> Result<(), String> {
     };
     if resume {
         // Limits that have been reached would end the solve at once.
-        solution.go_on(options.time.map(|t| t.as_secs_f64()));
+        solution.go_on(options.time.map(|t| t.as_secs_f64()), None);
     }
     if let Some(target) = options.target {
         solution.limits.target = target;

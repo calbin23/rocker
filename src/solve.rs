@@ -498,11 +498,13 @@ impl Solution {
     }
 
     /// Lifts the limits that a stored solve has reached, so that it can go on. `more` is the time
-    /// it gets in addition; the exact engine does not need one, as it stops at its target.
-    pub fn go_on(&mut self, more: Option<f64>) {
-        self.limits.steps = u64::MAX;
+    /// it gets in addition; the exact engine does not need one, as it stops at its target, and
+    /// neither does a solve that ends after a number of `steps`, those before included.
+    pub fn go_on(&mut self, more: Option<f64>, steps: Option<u64>) {
+        self.limits.steps = steps.unwrap_or(u64::MAX);
         self.limits.seconds = match (more, &self.solver) {
             (Some(more), _) => self.seconds + more,
+            (None, _) if steps.is_some() => f64::INFINITY,
             (None, Solver::Sampling(_)) => self.seconds + self.config.solve.time.max(DEFAULT_SAMPLING_SECONDS),
             (None, _) => f64::INFINITY,
         };

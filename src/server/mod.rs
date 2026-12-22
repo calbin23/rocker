@@ -27,6 +27,9 @@ pub fn run(folder: &Path, port: u16, log: impl Fn(&str) + Clone + Send + Sync + 
         let listener = listener.map_err(|e| format!("cannot listen on port {port}: {e}. Another one can be chosen with --port"))?;
         let address = listener.local_addr().map_err(|e| e.to_string())?;
         log(&format!("open http://localhost:{} in a browser; solves are in {}", address.port(), desk.folder.display()));
+        if assets::has(assets::GTO) {
+            log(&format!("the other interface is at http://localhost:{}/{}", address.port(), assets::GTO));
+        }
         log("Ctrl-C ends the server and stores what is being solved");
         let router = router(desk.clone());
         let server = tokio::spawn(async move { axum::serve(listener, router).await });
@@ -141,7 +144,11 @@ mod tests {
         assert_eq!(get(at, "/api/status", "").1["jobs"], json!([]));
         assert_eq!(get(at, "/api/examples", "").1.as_array().unwrap().len(), crate::config::EXAMPLES.len());
         assert_eq!(get(at, "/api/terms", "").1["combos"].as_array().unwrap().len(), 1326);
-        assert_eq!(send(at, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".into()).0, 200);
+        // Each interface has its page, even if it only says how to build it.
+        for (path, status) in [("/", 200), ("/gto/", 200), ("/gto", 308), ("/gto/x", 404), ("/x", 404)] {
+            let answer = send(at, format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"));
+            assert_eq!(answer.0, status, "{path}");
+        }
 
         // Only pages of this computer may do something.
         let evil = "Origin: https://evil.example\r\n";

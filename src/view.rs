@@ -32,6 +32,8 @@ pub struct View {
     pub choices: Vec<Choice>,
     /// All decisions that led here.
     pub history: Vec<Step>,
+    /// The decisions that follow on this street if everybody checks, or folds to a bet.
+    pub ahead: Vec<Step>,
     /// `bb` or `prize`.
     pub unit: &'static str,
     /// Typical standard error of the hand values, if they were sampled.
@@ -335,6 +337,7 @@ impl Solution {
             seats,
             choices,
             history: self.history_of(node),
+            ahead: self.ahead_of(node, &state),
             unit: self.payoffs.unit(),
             ev_error: numbers.error,
             made: categories.iter().map(|c| c.0).collect(),
@@ -493,6 +496,30 @@ impl Solution {
                 chosen: to - self.tree.nodes[from].first_child as usize,
             });
             state = self.tree.rules.apply(&state, self.tree.actions[to]).0;
+        }
+        steps
+    }
+
+    /// Follows the first option, which is to check or to fold, to the end of the street.
+    fn ahead_of(&self, node: usize, state: &State) -> Vec<Step> {
+        let nodes = &self.tree.nodes;
+        let (mut at, mut state) = (node, state.clone());
+        let mut steps = Vec::new();
+        while nodes[at].kind == NodeKind::Decision {
+            at = nodes[at].first_child as usize;
+            state = self.tree.rules.apply(&state, self.tree.actions[at]).0;
+            if nodes[at].kind != NodeKind::Decision || nodes[at].street != nodes[node].street {
+                break;
+            }
+            steps.push(Step {
+                node: at,
+                player: state.to_act,
+                street: nodes[at].street,
+                pot: bb(state.pot()),
+                stack: bb(state.stack[state.to_act]),
+                options: self.offers(at, &state),
+                chosen: 0,
+            });
         }
         steps
     }
@@ -822,6 +849,24 @@ mod tests {
             // The rest still adds up.
             check_sums(&v, if engine == "exact" { 1e-3 } else { 0.05 });
         }
+    }
+
+    #[test]
+    fn players_ahead_are_listed() {
+        let s = solved("[game]\nstacks = [10, 10, 10, 10]\n[preflop]\nlimp = \"none\"\nopen = \"allin\"\n[solve]\nthreads = 2\n", 100);
+        let ahead = |line: &str| look(&s, line, "").ahead.iter().map(|a| (a.player, a.stack)).collect::<Vec<_>>();
+        // The big blind has nothing to decide once everybody has folded.
+        assert_eq!(ahead(""), [(1, 10.0), (2, 9.5)]);
+        assert_eq!(ahead("a"), [(2, 9.5), (3, 9.0)]);
+        assert_eq!(ahead("f f a"), []);
+        let v = look(&s, "", "");
+        assert_eq!(v.ahead[1].node, s.follow("f f").unwrap());
+        assert_eq!(v.ahead[1].options.iter().map(|o| o.kind).collect::<Vec<_>>(), ["fold", "allin"]);
+
+        // Checks lead on as well, but not to the next street.
+        let s = solved(TURN, 1);
+        assert_eq!(look(&s, "", "Ks9s4d3h").ahead.iter().map(|a| a.node).collect::<Vec<_>>(), [s.follow("x").unwrap()]);
+        assert!(look(&s, "x", "Ks9s4d3h").ahead.is_empty() && look(&s, "b75% f", "Ks9s4d3h").ahead.is_empty());
     }
 
     #[test]

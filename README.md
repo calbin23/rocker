@@ -32,14 +32,23 @@ and 400 MB in `~/.cache/roker` (or `$ROKER_CACHE`), where later solves find the 
 
 ## Graphical interface
 
-The interface becomes part of the program if it is built first, which takes
+There are two interfaces to choose from. They work on the same solves, and can be open at the same
+time. Each one becomes part of the program if it is built first, which takes
 [Node.js](https://nodejs.org) 22.12 or later:
 
 ```sh
-cd ui && npm ci && npm run build && cd ..
+(cd ui && npm ci && npm run build)
+(cd ui-gto && npm ci && npm run build)
 cargo build --release
-roker serve                        # then open http://localhost:8118
+roker serve                        # then open one of the two addresses
 ```
+
+| Address | Folder | What it is for |
+| --- | --- | --- |
+| <http://localhost:8118/> | [ui](ui) | Everything that roker can do |
+| <http://localhost:8118/gto/> | [ui-gto](ui-gto) | The same settings and tools, and studying in the style of GTO Wizard, with a quiz and advice for a hand you played |
+
+### Roker's own interface
 
 - **New solve** sets up a hand or a spot: players, stacks, ranges, bet sizes, prizes and rake. The
   size of the solve is shown all the time, and everything can be edited as a configuration file too.
@@ -51,6 +60,24 @@ roker serve                        # then open http://localhost:8118
   decision and how it was played. Any postflop spot can be passed on to *New solve*, to refine it.
   Keys: `1` to `9` take an action, `←` goes back, and `Esc` clears the selection.
 - **Tools** calculates the equity of ranges and the value of stacks in prize money.
+
+### The other interface
+
+- **Study** goes through a hand on a 13 × 13 grid, which shows strategies, EVs, equities or ranges.
+  *Change* opens a window with the settings of a new solve, the library of stored ones, which can be
+  continued there, and the queue, where the same spot can be solved for several numbers of players and
+  stacks. Settings can be kept under a name.
+- **Quiz** picks a spot of a solve and a hand, and says how good your choice was.
+- **My hand** takes a table, your cards and what everybody did, and says what to do next, and why.
+- **Tools** calculates the equity of ranges and the value of stacks in prize money.
+- Underlined words are explained when you point at them, and in the glossary.
+
+EVs are counted from the start of the hand here, so folding the big blind is worth −1 bb and not 0. In
+solves with prizes (ICM) they are prize money. Some things are only in roker's own interface: comparing
+all flops or next cards, made hands and draws, passing a spot on to a new solve, the course of the
+exploitability, and renaming or shrinking stored solves.
+
+### Both
 
 Solves are stored in the folder `solves`, unless `roker serve FOLDER` names another one, and are the
 same files that the command line uses. Only programs on the same computer can connect. Ctrl-C stops
@@ -200,8 +227,8 @@ in percent of the pot, as geometric means over 15 turn spots:
 cargo test                # includes comparisons with slow reference implementations
 cargo clippy --all-targets
 
-cd ui
-npm run dev               # the interface with live updates on port 5173; needs `roker serve`
+cd ui                     # or ui-gto
+npm run dev               # the interface with live updates on port 5173 (ui-gto: 5174); needs `roker serve`
 npm run check             # types
 npm test
 ```
@@ -209,8 +236,9 @@ npm test
 The library behind the command line starts in [src/solve.rs](src/solve.rs) (set up and run a solve),
 [src/view.rs](src/view.rs) (read results) and [src/store.rs](src/store.rs) (files). The server is in
 [src/server](src/server): [desk.rs](src/server/desk.rs) runs the solves and
-[api.rs](src/server/api.rs) answers the interface, which is written in Svelte and TypeScript and
-lives in [ui](ui).
+[api.rs](src/server/api.rs) answers the interfaces, which are written in Svelte and TypeScript and
+live in [ui](ui) and [ui-gto](ui-gto). The second one was made for another solver:
+[ui-gto/src/lib/roker](ui-gto/src/lib/roker) translates between its pages and roker.
 
 ## Ideas
 

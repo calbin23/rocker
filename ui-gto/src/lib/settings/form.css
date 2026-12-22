@@ -1,0 +1,67 @@
+/* The settings of a solve and the tools come from roker's other interface, which names its colors differently.
+   Everything inside .plain gets the ones of these pages, and the shapes that its components rely on. */
+.plain {
+  --page: var(--bg);
+  --raised: var(--panel-2);
+  --hover: var(--panel-3);
+  --field: #16161b;
+  --line: var(--border);
+  --line-strong: #44444f;
+  --strong: #2d5bd8;
+  --on-strong: #ffffff;
+  --player-1: var(--teal);
+  --cell: #26262d;
+  --bad: #ff9aa8;
+  --radius: 6px;
+  --shadow: 0 24px 70px rgb(0 0 0 / 60%);
+  line-height: 1.45;
+}
+
+:where(.plain) :where(h2, h3, p, dl, dd, fieldset) { margin: 0; padding: 0; border: 0; }
+:where(.plain) :where(h2) { font-size: 14px; font-weight: 650; }
+
+/* Buttons */
+.plain .button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 30px; padding: 0 12px;
+  border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--panel-3); font-weight: 550; white-space: nowrap;
+}
+.plain .button.strong { border-color: #3b6af0; background: var(--strong); color: var(--on-strong); }
+.plain .button.strong:hover:not(:disabled) { background: #3668f0; }
+.plain .button.small { min-height: 25px; padding: 0 9px; font-size: 12px; }
+.plain .link { padding: 0; border: 0; background: none; color: var(--accent); }
+.plain .link:hover:not(:disabled) { background: none; text-decoration: underline; }
+
+/* One of several choices */
+.plain .segments {
+  display: inline-flex; max-width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--field);
+}
+.plain .segments button {
+  flex: none; min-height: 28px; padding: 0 11px; border: 0; border-right: 1px solid var(--line); border-radius: 0; background: none; color: var(--muted);
+}
+.plain .segments button:last-child { border-right: 0; }
+.plain .segments button:hover { color: var(--text); }
+.plain .segments button[aria-pressed='true'] { background: color-mix(in srgb, var(--teal) 20%, transparent); color: var(--text); font-weight: 600; }
+
+/* Fields */
+.plain :is(input:where([type='text']), select, textarea) {
+  width: 100%; min-height: 30px; padding: 4px 9px; border: 1px solid var(--line-strong); border-radius: var(--radius);
+  background: var(--field); color: var(--text); font: inherit;
+}
+.plain textarea { outline: none; }
+.plain textarea:focus { border-color: var(--accent); }
+.plain :is(input, textarea)::placeholder { color: var(--faint); }
+.plain :is(input, textarea)[aria-invalid='true'] { border-color: var(--bad); }
+.plain input:where([type='checkbox'], [type='range']) { padding: 0; border: 0; background: none; accent-color: var(--strong); }
+.plain label.check { display: flex; align-items: baseline; gap: 8px; }
+
+.plain .panel { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.plain .problem { color: var(--bad); }
+.plain .nums { font-variant-numeric: tabular-nums; }
+.plain .hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Tables */
+.plain table.data { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.plain table.data :is(th, td) { padding: 5px 10px; border-bottom: 1px solid var(--line); text-align: right; }
+.plain table.data th { color: var(--muted); font-size: 11.5px; font-weight: 550; white-space: nowrap; }
+.plain table.data tr:last-child td { border-bottom: 0; }
+.plain table.data :is(th, td):first-child { text-align: left; }

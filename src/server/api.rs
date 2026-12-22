@@ -431,13 +431,15 @@ fn positive(name: &str, value: Option<f64>) -> Result<(), Failure> {
 struct ContinueBody {
     seconds: Option<f64>,
     target: Option<f64>,
+    /// Iterations or deals in all, with those done before.
+    steps: Option<u64>,
 }
 
 async fn go_on(State(desk): Shared, Path(name): Path<String>, body: Body<ContinueBody>) -> Answer {
-    let Json(ContinueBody { seconds, target }) = body?;
+    let Json(ContinueBody { seconds, target, steps }) = body?;
     positive("the time", seconds)?;
     positive("the target", target)?;
-    compute(move |_| Ok(desk.resume(&name, Task::Continue { seconds, target })?)).await
+    compute(move |_| Ok(desk.resume(&name, Task::Continue { seconds, target, steps })?)).await
 }
 
 #[derive(Deserialize)]

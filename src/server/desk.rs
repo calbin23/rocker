@@ -29,8 +29,9 @@ pub enum Task {
     /// Start a new solve. With `compact` only its strategies are kept once it has finished; if
     /// it is stopped before, everything is, so that it can go on.
     New { compact: bool },
-    /// Go on with a stored one, for some more seconds or until it reaches a target.
-    Continue { seconds: Option<f64>, target: Option<f64> },
+    /// Go on with a stored one, for some more seconds, until it reaches a target or until it has
+    /// done a number of steps in all.
+    Continue { seconds: Option<f64>, target: Option<f64>, steps: Option<u64> },
     /// Find out what the players could gain by deviating.
     Test { seconds: f64 },
 }
@@ -563,9 +564,9 @@ impl Desk {
             return Ok(());
         }
 
-        if let Task::Continue { seconds, target } = job.task {
+        if let Task::Continue { seconds, target, steps } = job.task {
             let mut solution = open.write()?;
-            solution.go_on(seconds);
+            solution.go_on(seconds, steps);
             if let Some(target) = target {
                 solution.limits.target = target;
             }
@@ -736,7 +737,7 @@ mod tests {
         // A finished solve is reduced to its strategies if asked for, a stopped one is not.
         let resumable = |i: usize| found[i].header.as_ref().unwrap().resumable;
         assert!(!resumable(0) && resumable(1));
-        assert!(conflict(desk.resume("short stacks", Task::Continue { seconds: None, target: None })));
+        assert!(conflict(desk.resume("short stacks", Task::Continue { seconds: None, target: None, steps: None })));
         assert_eq!(steps("turn"), found[1].header.as_ref().unwrap().steps);
     }
 
@@ -764,7 +765,7 @@ mod tests {
         let quality = |h: &Header| h.result.as_ref().unwrap().exploitability.unwrap();
         let first = header();
         assert!(quality(&first) <= 5.0);
-        desk.resume("a", Task::Continue { seconds: None, target: Some(0.5) }).unwrap();
+        desk.resume("a", Task::Continue { seconds: None, target: Some(0.5), steps: None }).unwrap();
         wait("the next target is reached", || desk.jobs().is_empty());
         let second = header();
         assert!(quality(&second) <= 0.5 && second.steps > first.steps && second.seconds > first.seconds);
@@ -785,6 +786,24 @@ mod tests {
         desk.delete("b").unwrap();
         assert_eq!(desk.delete("b"), Err(Refusal::Unknown("there is no solve called 'b'".into())));
         assert!(desk.list().unwrap().is_empty() && desk.open("b").is_err());
+    }
+
+    #[test]
+    fn stored_solves_go_on_to_a_number_of_steps() {
+        let folder = Folder::new("steps");
+        let desk = folder.desk();
+        for (name, engine, first, then) in [("a", "exact", 10, 25), ("b", "sampling", 3_000, 8_000)] {
+            let solve = format!("[solve]\nengine = \"{engine}\"\ntarget = 0\nmax_iterations = {first}\nmax_deals = {first}\nthreads = 2\n");
+            desk.start(name, config(&format!("{TURN}{solve}")), false).unwrap();
+            wait("the first steps are done", || desk.jobs().is_empty());
+            let steps = || desk.find(name).unwrap().header.unwrap().steps;
+            let before = steps();
+            assert!(before >= first && before < then, "{name}: {before}");
+            desk.resume(name, Task::Continue { seconds: None, target: None, steps: Some(then) }).unwrap();
+            // Without a time limit, which the sampling engine otherwise has.
+            wait("the rest is done", || desk.jobs().is_empty());
+            assert!(steps() >= then && steps() < then + first, "{name}: {}", steps());
+        }
     }
 
     #[test]
