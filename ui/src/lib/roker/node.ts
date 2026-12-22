@@ -279,7 +279,7 @@ export async function readNode(spot: Spot, deck: Deck, path: string[], look: Loo
   const street = view.street + (over ? 1 : 0);
   const node: NodeResponse = {
     type: over ? 'chance' : view.kind === 'decision' ? 'decision' : 'terminal',
-    path, history, street, streetName: STREETS[street], pot, board: place.board, players,
+    path, at: view.node, history, street, streetName: STREETS[street], pot, board: place.board, players,
     ranges: positions.map((_, s) => (state[playerAt[s]].reach.length ? classWeights(deck, state[playerAt[s]].reach) : Array<number>(169).fill(0))),
     dealer: n === 2 ? 0 : n - 3,
     iteration: view.steps,
@@ -422,5 +422,6 @@ function ending(node: NodeResponse, folded: boolean, early: boolean, pay: Payout
     payoffs: players.map((p) => ({ ...base(p, wins(p)), equity: p.equity, hands: p.folded || !mc ? [] : list(mc.made[playerAt[p.seat]]) })),
     winningHands: mc ? list(mc.winning) : [],
     boardComplete: board.length === 5,
+    goesOn: early && !left.some((p) => p.allin),
   };
 }

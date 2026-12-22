@@ -586,17 +586,29 @@ impl Solution {
     }
 
     /// The situation at a node as a spot of its own, to be solved again with other bet sizes or
-    /// by the exact engine. Amounts are in big blinds.
+    /// by the exact engine. Amounts are in big blinds. Where a solve ends before the flop, `board`
+    /// is the one to go on with.
     pub fn spot_at(&self, node: usize, board: &[Card]) -> Result<Config, String> {
         let at = self.tree.nodes.get(node).ok_or("there is no such node")?;
-        if at.kind != NodeKind::Decision || at.street == PREFLOP {
+        let ended = at.kind == NodeKind::Showdown && at.street == PREFLOP && self.config.preflop.only;
+        if !ended && (at.kind != NodeKind::Decision || at.street == PREFLOP) {
             return Err("only decisions from the flop on can be made into a spot".into());
         }
-        let board = self.board_at(node, board)?;
-        // Go back to the first decision of the street, so that all bets of it are left to solve.
-        let path = self.tree.path(node);
-        let first = *path.iter().find(|&&n| self.tree.nodes[n].street == at.street).unwrap();
+        let known = self.board_at(node, board)?;
+        let (first, board) = if ended {
+            if !(3..=5).contains(&board.len()) {
+                return Err("this solve ends before the flop; give the 3 to 5 cards of the board to go on with".into());
+            }
+            (node, board)
+        } else {
+            // Go back to the first decision of the street, so that all bets of it are left to solve.
+            let path = self.tree.path(node);
+            (*path.iter().find(|&&n| self.tree.nodes[n].street == at.street).unwrap(), known)
+        };
         let state = self.tree.state_at(first);
+        if ended && state.players(state.active()).any(|p| state.stack[p] == 0) {
+            return Err("somebody is all-in here, so there is nothing left to decide".into());
+        }
         let numbers = self.numbers(first, board, &[], None)?;
         // Players act in the order in which they do after the flop.
         let mut order: Vec<usize> = Vec::new();
@@ -882,6 +894,26 @@ mod tests {
         assert_eq!((v.pot, v.seats[0].stack), (5.0, 97.5));
         check_sums(&v, 0.0);
         check_sums(&look(&s, "", ""), 0.05);
+
+        // It goes on from any flop, with the ranges that got there.
+        let spot_at = |line: &str, board: &str| s.spot_at(s.follow(line).unwrap(), &parse_cards(board).unwrap());
+        let config = spot_at("r2.5 c", "Ks7h2d").unwrap();
+        let spot = config.spot.as_ref().unwrap();
+        assert_eq!((spot.board.replace(' ', "").as_str(), spot.pot, &spot.stacks[..], spot.names.join(" ")), ("Ks7h2d", 5.0, &[97.5; 2][..], "BB SB".into()));
+        assert!(!config.preflop.only && config.game.is_none());
+        let v = look(&s, "r2.5 c", "");
+        let range = Range::parse(&spot.ranges[1]).unwrap();
+        let top = v.seats[0].reach.iter().copied().fold(0.0, f32::max);
+        for c in 0..NUM_COMBOS {
+            let dead = COMBO_MASKS[c] & cards_mask(&parse_cards("Ks7h2d").unwrap()) != 0;
+            let expect = if dead { 0.0 } else { v.seats[0].reach[c] / top };
+            assert!((range.weights[c] - expect).abs() < 1e-3, "{}: {} {expect}", combo_name(c), range.weights[c]);
+        }
+        assert!(s.spot_at(s.follow("r2.5 c").unwrap(), &[Card(0), Card(1), Card(0)]).is_err());
+        for (line, board) in [("r2.5 c", ""), ("r2.5 c", "Ks7h"), ("r2.5 f", "Ks7h2d"), ("", "Ks7h2d")] {
+            assert!(spot_at(line, board).is_err(), "{line} {board}");
+        }
+        assert!(spot_at("r2.5 r r a c", "Ks7h2d").unwrap_err().contains("all-in"));
     }
 
     #[test]

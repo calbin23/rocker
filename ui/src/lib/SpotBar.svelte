@@ -12,8 +12,9 @@
     onGo: (path: string[]) => void;
     onPreview?: (p: Preview | null) => void;
     onChange: () => void;
+    back?: { text: string; title: string; go: () => void } | null; // to the solve that this spot was taken from
   }
-  let { node, config, status = null, previewPath = null, onGo, onPreview, onChange }: Props = $props();
+  let { node, config, status = null, previewPath = null, onGo, onPreview, onChange, back = null }: Props = $props();
 
   // Saved-solve badge: loaded/continued from disk, or saved after solving.
   const badge = $derived.by(() => {
@@ -54,6 +55,7 @@
     {/if}
     <div class="btns">
       <button onclick={onChange}>⚙ Change</button>
+      {#if back}<button onclick={back.go} title={back.title}>← {back.text}</button>{/if}
     </div>
   </div>
 
@@ -73,7 +75,7 @@
   }
   .badge.strong { color: var(--teal); background: color-mix(in srgb, var(--teal) 12%, transparent); }
   ul { margin: 0; padding-left: 12px; color: var(--muted); line-height: 1.45; }
-  .btns { margin-top: auto; display: flex; gap: 5px; }
+  .btns { margin-top: auto; display: flex; flex-wrap: wrap; gap: 5px; }
   .btns button { font-size: 11px; padding: 3px 8px; white-space: nowrap; }
 
 </style>

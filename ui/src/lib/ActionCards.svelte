@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import Term from './Term.svelte';
   import { actionColor, evText, num } from './poker';
   import type { NodeResponse } from './types';
@@ -7,8 +8,9 @@
     node: NodeResponse; // decision node
     filter: number | null;
     onFilter: (index: number | null) => void;
+    children?: Snippet; // something to do with this spot
   }
-  let { node, filter, onFilter }: Props = $props();
+  let { node, filter, onFilter, children }: Props = $props();
 
   const actions = $derived(node.actions ?? []);
   const freqs = $derived(node.summary?.freqs ?? []);
@@ -20,6 +22,7 @@
 <section class="panel">
   <div class="head">
     <span class="title">Actions</span>
+    {@render children?.()}
     <span class="muted num">
       {node.actorPosition} · {num(total, 1)} <Term id="combos" side="above">combos</Term>
       {#if node.pending || node.summary?.ev != null}· <Term id="ev" side="above">EV</Term> {node.summary?.ev == null ? '…' : evText(node.summary.ev, node.unit)}{#if node.unit === 'prize'}{' in prize money'}{/if}{/if}
@@ -53,7 +56,8 @@
 
 <style>
   .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px 8px; display: flex; flex-direction: column; gap: 6px; }
-  .head { display: flex; justify-content: space-between; align-items: center; font-size: 11px; }
+  .head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 22px; font-size: 11px; }
+  .head .muted { margin-left: auto; }
   .title { font-weight: 700; font-size: 12px; background: var(--panel-3); padding: 2px 8px; border-radius: 4px; }
   .cards { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 4px; }
   .card {

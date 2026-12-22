@@ -126,6 +126,7 @@ export interface HandInfo {
 export interface NodeResponse {
   type: 'decision' | 'chance' | 'terminal';
   path: string[];
+  at: number; // roker's number of this point; where cards are to be dealt, of the decision before
   history: HistoryEntry[];
   street: number;
   streetName: string;
@@ -160,6 +161,7 @@ export interface NodeResponse {
     payoffs: Payoff[];
     winningHands?: { category: string; pct: number }[];
     boardComplete?: boolean;
+    goesOn?: boolean; // only the solve ends here, before the flop: whoever is left still has chips to bet
   };
   hand?: HandInfo; // if one was asked for
 }

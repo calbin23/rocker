@@ -4,6 +4,7 @@
   import Glossary from './lib/Glossary.svelte';
   import type HandPage from './lib/HandPage.svelte';
   import type QuizPage from './lib/QuizPage.svelte';
+  import type { SettingsTab } from './lib/SolveDialog.svelte';
   import StudyPage from './lib/StudyPage.svelte';
   import TermTip from './lib/TermTip.svelte';
   import type ToolsPage from './lib/tools/ToolsPage.svelte';
@@ -48,7 +49,10 @@
   // ---- Settings popup ----
   let settingsOpen = $state(false);
 
-  function showSettings() {
+  let settingsTab = $state<SettingsTab>('solve');
+
+  function showSettings(tab: SettingsTab = settingsTab) {
+    settingsTab = tab;
     opened.settings = settingsOpen = true;
   }
   function openSettings() {
@@ -145,7 +149,7 @@
 
   {#if opened.settings}
     {#await import('./lib/SolveDialog.svelte') then { default: SolveDialog }}
-      <SolveDialog open={settingsOpen} status={solver.status} error={solver.error} onClose={() => (settingsOpen = false)} onOpen={openSolve} />
+      <SolveDialog bind:tab={settingsTab} open={settingsOpen} status={solver.status} error={solver.error} onClose={() => (settingsOpen = false)} onOpen={openSolve} />
     {:catch}
       {#if settingsOpen}<div class="over">{@render lost()}</div>{/if}
     {/await}

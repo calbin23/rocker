@@ -1,10 +1,10 @@
 // What the solver is doing with the solve these pages look at. roker answers questions about any solve at any
 // time, so each page can keep its own: ask() says which solve a question is about.
-import { NotReady, api, type Question } from './api';
+import { NotReady, TooLarge, api, type Question } from './api';
 import type { TableSolve } from './hand';
 import type { NodeResponse, StatusResponse } from './types';
 
-export { NotReady };
+export { NotReady, TooLarge };
 
 export const solver = $state({
   status: null as StatusResponse | null, // of the active solve
@@ -43,6 +43,19 @@ export async function solveTable(table: TableSolve): Promise<string> {
   const id = await api.solveTable(table);
   await refresh();
   return id;
+}
+
+/** Solves the spot of a decision, or a flop to go on with, or opens the solve of it that there is. See api.solveSpot. */
+export async function solveSpot(solve: string, node: NodeResponse, flop: string[]): ReturnType<typeof api.solveSpot> {
+  const answer = await api.solveSpot(solve, node, flop);
+  await refresh();
+  return answer;
+}
+
+/** Makes a stored solve the active one. */
+export async function open(id: string): Promise<void> {
+  await api.libraryLoad(id);
+  await refresh();
 }
 
 /** Measures how far the active solve is from equilibrium (sampled solves; status.accuracy). */

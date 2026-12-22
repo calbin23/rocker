@@ -48,14 +48,22 @@ roker serve                        # then open http://localhost:8118
   players and stacks. Settings can be kept under a name. A solve can end before the flop, which makes
   it much smaller and faster. Solves are named after their settings, such as *6-max 100bb, preflop
   only, open 2.5bb*.
+- **Solve this spot exactly**, next to the actions in Study, takes a spot between two players out of
+  a solve that groups hands, and gives it to the exact engine. If that has been done already, the
+  button opens the result. See [refining a spot](#refining-a-spot).
+- **Go on from a flop**: where a solve that ends before the flop reaches a showdown, pick three cards
+  to solve the betting after them, with the ranges that the players have there. Between two players
+  that is exact. With more it is solved by sampling, for 5 minutes.
 - **Quiz** picks a spot of a solve and a hand, and says how good your choice was.
 - **My hand** takes a table, your cards and what everybody did, and says what to do next, and why.
 - **Tools** calculates the equity of ranges and the value of stacks in prize money.
 - Underlined words are explained when you point at them, and in the glossary.
 
-EVs are counted from the start of the hand here, so folding the big blind is worth −1 bb and not 0. In
-solves with prizes (ICM) they are prize money. The sampling engine does not store EVs. They are
-estimated for the spot on screen, which takes about half a second after its strategy is there.
+EVs are counted from the start of the hand here, so folding the big blind is worth −1 bb and not 0.
+In a spot that is solved on its own they are counted from the start of that spot, so there they are
+higher by what a player had put in before. In solves with prizes (ICM) they are prize money. The
+sampling engine does not store EVs. They are estimated for the spot on screen, which takes about
+half a second after its strategy is there.
 
 Solves are stored in the folder `solves`, unless `roker serve FOLDER` names another one, and are the
 same files that the command line uses. Only programs on the same computer can connect. Ctrl-C stops
@@ -85,6 +93,12 @@ closer look, cut out the spot and solve it again. Heads-up it is then solved exa
 ```sh
 roker spot six-max.rkr "r2.5 f f f f c" --board Ks7h2d -o spot.toml
 roker solve spot.toml
+```
+
+A solve that ends before the flop goes on in the same way, from any board:
+
+```sh
+roker spot preflop.rkr "r2.5 c" --board Ks7h2d -o spot.toml
 ```
 
 ## Configuration

@@ -324,6 +324,11 @@ export const roker = {
   test: (name: string, seconds: number) => request<null>('POST', solve(name, '/test'), { seconds }),
   stop: (name: string) => request<null>('POST', solve(name, '/stop'), {}),
   delete: (name: string) => request<null>('DELETE', solve(name)),
+  /**
+   * The street of a decision as a spot of its own, with the ranges that the players have at its start. Where a
+   * solve ends before the flop, `board` is the one to go on with.
+   */
+  spot: (name: string, node: number, board: string[]) => request<{ config: Config }>('GET', solve(name, `/spot?node=${node}&board=${board.join('')}`)),
   /** `effort`: milliseconds for estimating what hands are worth, where the solve does not know it. null: only the strategy, which is there at once. */
   view: (name: string, node: number, board: string[], effort: number | null, signal?: AbortSignal) =>
     request<View>('GET', solve(name, `/view?node=${node}&board=${board.join('')}&${effort === null ? 'brief=true' : `effort=${effort}`}`), undefined, signal),

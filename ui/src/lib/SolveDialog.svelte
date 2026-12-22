@@ -1,3 +1,7 @@
+<script module lang="ts">
+  export type SettingsTab = 'solve' | 'library' | 'queue';
+</script>
+
 <script lang="ts">
   import LibraryPanel from './LibraryPanel.svelte';
   import PrecomputePanel from './PrecomputePanel.svelte';
@@ -15,11 +19,10 @@
     error: string;
     onClose: () => void;
     onOpen: (id: string) => void; // show a solve in Study
+    tab: SettingsTab;
   }
-  let { open, status, error, onClose, onOpen }: Props = $props();
+  let { open, status, error, onClose, onOpen, tab = $bindable() }: Props = $props();
 
-  type Tab = 'solve' | 'library' | 'queue';
-  let tab = $state<Tab>('solve');
   let message = $state('');
 
   function onStarted(name: string, queued: boolean) {

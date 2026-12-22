@@ -4,19 +4,23 @@
   import ActionCards from './ActionCards.svelte';
   import ChancePicker from './ChancePicker.svelte';
   import ComboBreakdown from './ComboBreakdown.svelte';
+  import FlopPicker from './FlopPicker.svelte';
   import MatrixPanel, { type GridTab } from './MatrixPanel.svelte';
   import SpotBar from './SpotBar.svelte';
   import TableView from './TableView.svelte';
   import TerminalView from './TerminalView.svelte';
   import { help, openGlossary } from './help.svelte';
-  import { aborted } from './roker/wire';
-  import { NotReady, ask, nextLook, solver } from './solver.svelte';
+  import { api, type SpotState } from './api';
+  import { aborted, type Config } from './roker/wire';
+  import { draft } from './settings/draft.svelte';
+  import type { SettingsTab } from './SolveDialog.svelte';
+  import { NotReady, TooLarge, ask, nextLook, open, solveSpot, solver } from './solver.svelte';
   import type { NodeResponse, Preview, StatusResponse } from './types';
 
   interface Props {
     active: boolean; // on screen
     path: string[]; // the spot on screen, also kept in the address: #0,1,Kh
-    onSettings: () => void;
+    onSettings: (tab?: SettingsTab) => void;
   }
   let { active, path = $bindable(), onSettings }: Props = $props();
 
@@ -123,6 +127,8 @@
   export function goTo(p: string[]) {
     endPreview();
     path = p;
+    notice = null;
+    flop = [];
     history.replaceState(null, '', p.length ? '#' + p.join(',') : location.pathname);
     filter = null;
     loadNode(p);
@@ -135,7 +141,69 @@
     node = null;
     shown = '';
     pinned = cls;
+    origin = null;
     goTo(at);
+  }
+
+  // ---- The spot on screen, on its own ----
+  // Solves of whole hands group similar hands, so a single flop in them is only roughly right.
+  const refinable = $derived(node?.type === 'decision' && node.sampled && node.street > 0);
+  let flop = $state.raw<string[]>([]); // to go on with, where a solve ends before it
+  const wanted = $derived(refinable || (node?.terminal?.goesOn && flop.length === 3) ? `${solve}\n${node!.path}\n${flop}` : '');
+  let known = $state.raw<SpotState | null>(null); // what there is of it; null: not known yet
+  let starting = $state(false);
+  let notice = $state.raw<{ text: string; button: string; act: () => void } | null>(null);
+  interface Origin { solve: string; path: string[]; flop: string[]; cls: number | null; text: string; before: Origin | null }
+  let origin = $state.raw<Origin | null>(null); // where it was asked for
+
+  $effect(() => {
+    known = null;
+    if (!wanted) return;
+    let gone = false;
+    untrack(() => api.spot(solve, node!, flop)).then((x) => gone || (known = x), () => {}); // the button says it as well
+    return () => (gone = true);
+  });
+
+  function edit(config: Config) {
+    draft.set(config);
+    onSettings('solve');
+  }
+
+  async function goOn() {
+    const { board, preflopOnly } = mine?.config ?? {};
+    const from: Origin = { solve, path, flop, cls: pinned, text: board ? 'Back' : preflopOnly ? 'Preflop' : 'Whole hand', before: origin };
+    starting = true;
+    notice = null;
+    try {
+      const { name, path: at, queued } = await solveSpot(solve, node!, flop);
+      if (queued) {
+        notice = { text: `The solve of this ${flop.length ? 'flop' : 'spot'} starts when the solves before it are done.`, button: 'Show the queue', act: () => onSettings('queue') };
+        return;
+      }
+      show(name, at, from.cls);
+      origin = from;
+    } catch (e) {
+      const { message } = e as Error;
+      nodeError = e instanceof TooLarge ? '' : message;
+      if (e instanceof TooLarge) {
+        const { config } = e;
+        notice = { text: message, button: 'Choose fewer sizes', act: () => edit(config) };
+      }
+    } finally {
+      starting = false;
+    }
+  }
+
+  async function goBack() {
+    const to = origin!;
+    try {
+      await open(to.solve);
+      show(to.solve, to.path, to.cls);
+      flop = to.flop;
+      origin = to.before;
+    } catch (e) {
+      nodeError = (e as Error).message;
+    }
   }
 
   $effect(() => {
@@ -170,11 +238,13 @@
   previewPath={previewing ? preview?.path ?? null : null}
   onGo={goTo}
   {onPreview}
-  onChange={onSettings}
+  onChange={() => onSettings()}
+  back={origin && { text: origin.text, title: `Back to “${origin.solve}”, where this spot comes from`, go: goBack }}
 />
 
 <main class="workspace">
-  {#if nodeError && !waiting}<div class="banner">{nodeError}</div>{/if}
+  {#if nodeError && !waiting}<div class="banner">{nodeError}</div>
+  {:else if notice}<div class="banner note" role="status">{notice.text} <button onclick={notice.act}>{notice.button}</button></div>{/if}
 
   {#if !node && waiting}
     <div class="empty">
@@ -186,7 +256,7 @@
       <h1>No solution loaded</h1>
       <p class="muted">Start from an example or set up a spot of your own, then press <b>Start solving</b>.</p>
       {#if solver.error}<p class="err">{solver.error}</p>{/if}
-      <button class="primary" onclick={onSettings}>Open solve settings</button>
+      <button class="primary" onclick={() => onSettings()}>Open solve settings</button>
       <button onclick={() => openGlossary()}>New to solvers? Open the glossary</button>
     </div>
   {:else if view}
@@ -231,6 +301,16 @@
         </div>
       {:else if node.terminal}
         <div class="center">
+          {#if node.terminal.goesOn}
+            <FlopPicker
+              bind:flop
+              positions={node.players.filter((p) => !p.folded).map((p) => p.position)}
+              spot={known}
+              {starting}
+              onSolve={goOn}
+              onSizes={() => edit(known!.config!)}
+            />
+          {/if}
           <TerminalView {node} onBack={() => goTo(path.slice(0, -1))} />
         </div>
       {/if}
@@ -239,7 +319,16 @@
     <aside class="right">
       <TableView node={view} status={mine} />
       {#if view.type === 'decision' && view.actions}
-        <ActionCards node={view} filter={viewFilter} onFilter={(i) => (filter = i)} />
+        <ActionCards node={view} filter={viewFilter} onFilter={(i) => (filter = i)}>
+          {#if refinable && !previewing}
+            <button
+              class="exact"
+              disabled={starting || !!known?.problem}
+              onclick={goOn}
+              title={known?.problem || 'This street on its own, with the ranges that both players have at its start and without grouping hands. It takes seconds to a few minutes, and is kept.'}
+            >{starting ? 'Starting…' : known?.stored ? 'Open the exact solve' : 'Solve this spot exactly'}</button>
+          {/if}
+        </ActionCards>
         <ComboBreakdown cell={focusCell} combos={focusCombos} actions={view.actions} unit={view.unit} pending={view.pending} />
       {/if}
     </aside>
@@ -259,7 +348,7 @@
     font-size: 12px; white-space: nowrap;
   }
   .right { display: grid; grid-template-rows: minmax(250px, 0.9fr) auto minmax(220px, 1fr); gap: 8px; min-height: 0; }
-  .center { display: flex; justify-content: center; align-items: flex-start; padding-top: 30px; }
+  .center { display: flex; flex-direction: column; align-items: center; gap: 12px; height: 100%; overflow-y: auto; padding-top: 30px; }
   .empty { grid-column: 1 / -1; text-align: center; padding-top: 12vh; }
   .empty h1 { font-size: 22px; margin-bottom: 6px; }
   .err { color: #ff9aa8; }
@@ -267,6 +356,9 @@
     position: absolute; top: 6px; left: 50%; transform: translateX(-50%); z-index: 5;
     background: #3a1820; border: 1px solid #7a2a3a; color: #ffb3bf; padding: 6px 12px; border-radius: 6px;
   }
+  .banner.note { background: #10302d; border-color: var(--teal); color: var(--text); white-space: nowrap; }
+  .banner button { margin-left: 8px; font-size: 12px; padding: 2px 9px; }
+  .exact { font-size: 11px; padding: 1px 9px; }
   @media (max-width: 1100px) {
     .workspace { grid-template-columns: 1fr; overflow-y: auto; }
     .left { height: 80vh; }

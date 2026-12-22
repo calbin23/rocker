@@ -45,15 +45,20 @@ export function spotKey(c: Config): string {
   return JSON.stringify([c.game, c.spot, c.icm, c.rake, c.game && c.preflop, ...later]);
 }
 
+const sizes = (what: string, list: string[]) => (list.length ? `${what} ${list.join(' & ')}` : '');
+
+/** The bet sizes from the flop on. Streets can have others of their own. */
+export const sizesOf = ({ postflop: p }: Config): string[] =>
+  [sizes('bets', p.bet) || 'no bets', (p.max_raises > 0 && sizes('raises', p.raise)) || 'no raises'];
+
 const MAX_NAME = 120; // bytes
 const bytes = (s: string) => new TextEncoder().encode(s).length;
 
 /** What a solve is called: its settings, the most important ones first, as many as fit. */
 export function nameOf(c: Config): string {
-  const bb = bigBlind(c), { game, spot, rake, icm, preflop: pre, postflop: post } = c;
+  const bb = bigBlind(c), { game, spot, rake, icm, preflop: pre } = c;
   const stacks = (game ?? spot!).stacks.map((s) => num(s / bb)), n = stacks.length;
   const table = `${stacks.every((s) => s === stacks[0]) ? stacks[0] : stacks.join('-')}bb`;
-  const sizes = (what: string, list: string[]) => (list.length ? `${what} ${list.join(' & ')}` : '');
   const parts: string[] = [];
   if (game) {
     parts.push(`${n === 2 ? 'Heads-up' : `${n}-max`} ${table}`);
@@ -71,7 +76,7 @@ export function nameOf(c: Config): string {
     if (pre.only) parts.push(sizes('3-bet', pre['3bet']), sizes('4-bet', pre['4bet']));
     if (n > 2 && pre.max_flop_players < n) parts.push(`${pre.max_flop_players} to the flop`);
   }
-  if (!game || !pre.only) parts.push(sizes('bets', post.bet) || 'no bets', (post.max_raises > 0 && sizes('raises', post.raise)) || 'no raises');
+  if (!game || !pre.only) parts.push(...sizesOf(c));
   const [first, ...rest] = parts.filter(Boolean);
   let name = first;
   for (const part of rest) {

@@ -6,6 +6,7 @@
 // found by comparing its settings.
 // New solves are named after their settings, with a number if there is one like that already.
 import type { TableSolve } from './hand';
+import { cardId } from './roker/cards';
 import { makeDeck, makeSpot, readNode, type Deck, type Look, type Spot } from './roker/node';
 import { bigBlind, describeConfig, freeName, nameOf, seatsOf, spotKey } from './roker/settings';
 import { ApiError, roker, type Checked, type Config, type Details, type Entry, type JobInfo, type Limits, type Status, type View } from './roker/wire';
@@ -19,6 +20,15 @@ export { ApiError };
 
 /** The solve is waiting for its turn, or being set up: there is nothing to see yet. */
 export class NotReady extends Error {}
+
+/** A solve does not fit in memory. It would with fewer sizes in its settings. */
+export class TooLarge extends ApiError {
+  readonly config: Config;
+  constructor(message: string, config: Config) {
+    super(message, 422);
+    this.config = config;
+  }
+}
 
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -255,9 +265,10 @@ type Plan =
   | { kind: 'continue'; name: string; from: number; limits: Limits }
   | { kind: 'new'; name: string; config: Config };
 
+const gb = (x: number) => `${(x / 2 ** 30).toFixed(1)} GB`;
+
 /** Refuses what does not fit in memory. */
 function checkSize({ forecast: f }: Checked): void {
-  const gb = (x: number) => `${(x / 2 ** 30).toFixed(1)} GB`;
   if (!f.fits)
     throw new ApiError(
       `This solve needs ${gb(f.table_bytes)} of memory, and ${gb(f.limit_bytes ?? 0)} are free. Use fewer sizes, fewer raises or fewer players on the flop`, 422);
@@ -282,9 +293,16 @@ function plan(config: Config, all: Entry[], taken: Set<string>, force = false): 
   return { kind: 'new', name, config };
 }
 
-async function carryOut(p: Plan): Promise<void> {
-  if (p.kind === 'new') await roker.start(p.name, p.config);
+async function carryOut(p: Plan, compact = false): Promise<void> {
+  if (p.kind === 'new') await roker.start(p.name, p.config, compact);
   if (p.kind === 'continue') await roker.goOn(p.name, p.limits);
+}
+
+/** The pages look at this solve from now on. */
+function lookOn(p: Plan): void {
+  forget(p.name);
+  active.set(p.name);
+  source = ({ saved: 'cache', running: 'new', continue: 'resumed', new: 'new' } as const)[p.kind];
 }
 
 const namesOf = (all: Entry[]) => new Set(all.map((d) => d.name));
@@ -295,6 +313,39 @@ async function stopJob(name: string): Promise<void> {
   } catch (e) {
     if (!(e instanceof ApiError) || e.status !== 409) throw e; // it has just ended
   }
+}
+
+// ---- One spot of a solve, on its own ----
+
+/** What there is of a spot. */
+export interface SpotState {
+  stored: boolean; // it is solved, or being solved
+  problem: string; // why it cannot be
+  config: Config | null; // null: there is a problem
+}
+
+/**
+ * The street of a decision as a solve of its own, with the ranges that the players have at its start. Or a
+ * `flop` to go on with, at the end of a solve that stops before it.
+ */
+async function spotConfig(solve: string, node: NodeResponse, flop: string[]): Promise<Config> {
+  // The order of the cards makes no other spot.
+  const board = [...node.board, ...[...flop].sort((a, b) => cardId(b) - cardId(a))];
+  const { config } = await roker.spot(solve, node.at, board), players = config.spot!.stacks.length;
+  // There is nothing about this flop yet, so a rough answer is worth having. The limits were for the preflop solve.
+  if (players > 2 && flop.length) return { ...config, solve: { ...config.solve, engine: 'sampling', time: 0, max_deals: 0 } };
+  if (players > 2) throw new ApiError(`Only spots between two players can be solved exactly, and ${players} are in at the start of this street`, 422);
+  // The limit of time was for random deals. The exact engine knows when it has reached its target.
+  return { ...config, solve: { ...config.solve, engine: 'exact', time: 0 } };
+}
+
+/** The way to a decision from the start of its street, which is where its spot starts. */
+function pathInSpot(node: NodeResponse, { postflop: p }: Config): string[] {
+  // A spot does not know who bet last on the street before. Sizes of their own for betting into that player do
+  // not exist in it, so the actions can be others.
+  if ([p, p.flop, p.turn, p.river, p.multiway].some((s) => s.donk)) return [];
+  const dealt = node.history.findLast((h) => h.kind === 'card');
+  return node.path.slice(dealt ? dealt.pathIndex + 1 : 0);
 }
 
 // ---- Batches ----
@@ -437,10 +488,38 @@ export const api = {
     }
     await carryOut(todo);
     if (todo.kind !== 'saved') started.set(todo.name);
-    forget(todo.name);
-    active.set(todo.name);
-    source = ({ saved: 'cache', running: 'new', continue: 'resumed', new: 'new' } as const)[todo.kind];
+    lookOn(todo);
     return todo.name;
+  },
+  /** Can the spot of a decision be solved exactly, or a `flop` that a solve has stopped before, and is it already? */
+  spot: async (solve: string, node: NodeResponse, flop: string[] = []): Promise<SpotState> => {
+    try {
+      const [config, all] = await Promise.all([spotConfig(solve, node, flop), solves()]);
+      return { stored: ['saved', 'running'].includes(plan(config, all, namesOf(all)).kind), problem: '', config };
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 422) return { stored: false, problem: e.message, config: null };
+      throw e;
+    }
+  },
+  /**
+   * Solves the spot of a decision exactly, or opens the solve of it that there is. `path` leads to the same
+   * decision there. With a `flop` it goes on from the end of a solve that stops before it: exactly between two
+   * players, or else with random deals. `queued`: it has to wait for others, and the pages stay where they are.
+   */
+  solveSpot: async (solve: string, node: NodeResponse, flop: string[] = []): Promise<{ name: string; path: string[]; queued: boolean }> => {
+    const [config, all] = await Promise.all([spotConfig(solve, node, flop), solves()]), exact = config.solve.engine === 'exact';
+    const todo = plan(config, all, namesOf(all)), { name } = todo;
+    if (todo.kind === 'new' || todo.kind === 'continue') {
+      const { forecast: f } = await roker.check({ config });
+      if (!f.fits)
+        throw new TooLarge(`Solving this ${flop.length ? 'flop' : 'spot'}${exact ? ' exactly' : ''} with ${flop.length ? 'these' : 'the same'} bet sizes needs ${gb(f.table_bytes)} of memory, and ${gb(f.limit_bytes ?? 0)} are free.`, config);
+      // The tables of an exact solve take gigabytes, and nobody goes on with one that has reached its target.
+      await carryOut(todo, exact);
+      list({ label: name, name });
+    }
+    const queued = (await roker.status()).jobs.findIndex((j) => j.name === name) > 0;
+    if (!queued) lookOn(todo);
+    return { name, path: flop.length ? [] : pathInSpot(node, config), queued };
   },
   /** Goes on with a saved solve. */
   goOn: async (name: string, limits: Limits): Promise<void> => {
