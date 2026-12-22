@@ -27,9 +27,6 @@ pub fn run(folder: &Path, port: u16, log: impl Fn(&str) + Clone + Send + Sync + 
         let listener = listener.map_err(|e| format!("cannot listen on port {port}: {e}. Another one can be chosen with --port"))?;
         let address = listener.local_addr().map_err(|e| e.to_string())?;
         log(&format!("open http://localhost:{} in a browser; solves are in {}", address.port(), desk.folder.display()));
-        if assets::has(assets::GTO) {
-            log(&format!("the other interface is at http://localhost:{}/{}", address.port(), assets::GTO));
-        }
         log("Ctrl-C ends the server and stores what is being solved");
         let router = router(desk.clone());
         let server = tokio::spawn(async move { axum::serve(listener, router).await });
@@ -144,8 +141,8 @@ mod tests {
         assert_eq!(get(at, "/api/status", "").1["jobs"], json!([]));
         assert_eq!(get(at, "/api/examples", "").1.as_array().unwrap().len(), crate::config::EXAMPLES.len());
         assert_eq!(get(at, "/api/terms", "").1["combos"].as_array().unwrap().len(), 1326);
-        // Each interface has its page, even if it only says how to build it.
-        for (path, status) in [("/", 200), ("/gto/", 200), ("/gto", 308), ("/gto/x", 404), ("/x", 404)] {
+        // The interface has its page, even if it only says how to build it.
+        for (path, status) in [("/", 200), ("/gto/", 308), ("/gto", 308), ("/x", 404)] {
             let answer = send(at, format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"));
             assert_eq!(answer.0, status, "{path}");
         }
@@ -185,8 +182,11 @@ mod tests {
         }
         let list = get(at, "/api/solves", "").1;
         assert!(list[0]["name"] == "a b" && list[0]["steps"].as_u64().unwrap() > 0, "{list}");
+        assert_eq!(list[0]["config"], config);
         let view = get(at, "/api/solves/a%20b/view?effort=100", "").1;
         assert_eq!((&view["player"], &view["steps"], view["choices"].as_array().unwrap().len()), (&json!(0), &list[0]["steps"], 2));
+        let brief = get(at, "/api/solves/a%20b/view?brief=true", "").1;
+        assert!(brief["choices"][0]["strategy"] == view["choices"][0]["strategy"] && brief["seats"][0]["equity"].is_null());
         assert!(get(at, "/api/solves/a%20b", "").1["history"].as_array().is_some_and(|h| !h.is_empty()));
         for (path, status) in [("/api/solves/x", 404), ("/api/solves/a%20b/view?node=99", 404), ("/api/solves/a%20b/runouts", 422), ("/api/x", 404)] {
             let answer = get(at, path, "");

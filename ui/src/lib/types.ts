@@ -1,299 +1,300 @@
-// Shapes of the server's answers; see src/view.rs, src/config.rs and src/server/api.rs.
+// What the pages work with. roker's own answers look different: src/lib/roker translates.
 
-export type Size = string;
+import type { Config, Unit } from './roker/wire';
 
-export interface GameConfig {
-  stacks: number[];
-  blinds: [number, number];
-  ante: number;
-  bb_ante: number;
-}
+export type { Unit };
 
-export interface SpotConfig {
-  board: string;
-  pot: number;
-  stacks: number[];
-  ranges: string[];
-  names?: string[];
-  big_blind: number;
-}
+export type ActionColor = 'fold' | 'check' | 'call' | 'bet-s' | 'bet-m' | 'bet-l' | 'allin';
+export type SolveState = 'idle' | 'running' | 'done' | 'stopped' | 'error';
+/** Who may enter a preflop pot by calling the big blind: nobody, only the small blind, or everyone. */
+export type AllowLimp = false | 'sb' | true;
+/** What the ante field holds: the whole table's ante, or what each player posts. */
+export type AnteMode = 'total' | 'player';
+/** What blinds and antes are typed in. Stacks, pots and everything on screen are in bb. */
+export type BlindUnit = 'bb' | 'chips';
 
-export interface IcmConfig {
-  payouts: number[];
-  others: number[];
-  field: [number, number][];
-  bounties?: number[];
-}
-
-export interface RakeConfig {
-  percent: number;
-  /** Left out if there is no limit. */
-  cap?: number;
-  no_flop_no_drop: boolean;
-}
-
-export type Limp = 'none' | 'sb' | 'all';
-
-export interface PreflopConfig {
-  limp: Limp;
-  open: Size[];
-  open_by_position?: Record<string, Size[]>;
-  '3bet': Size[];
-  '3bet_oop'?: Size[];
-  '4bet': Size[];
-  '4bet_oop'?: Size[];
-  '5bet': Size[];
-  allin_threshold: number;
-  allin_below: number;
-  max_flop_players: number;
-  cold_call_raises: number;
-}
-
-export interface StreetSizes {
-  bet?: Size[];
-  raise?: Size[];
-  donk?: Size[];
-  max_raises?: number;
-}
-
-export interface PostflopConfig {
-  bet: Size[];
-  raise: Size[];
-  donk?: Size[];
-  max_raises: number;
-  allin_threshold: number;
-  allin_spr: number;
-  flop: StreetSizes;
-  turn: StreetSizes;
-  river: StreetSizes;
-  multiway: StreetSizes;
-}
-
-export type Engine = 'auto' | 'exact' | 'sampling';
-
-export interface SolveConfig {
-  engine: Engine;
-  target: number;
-  max_iterations: number;
-  max_deals: number;
-  time: number;
-  threads: number;
-  compress?: boolean;
-  checkpoint: number;
-  max_memory: number;
-  seed: number;
-}
-
-export interface Config {
-  game?: GameConfig;
-  spot?: SpotConfig;
-  icm?: IcmConfig;
-  rake?: RakeConfig;
-  preflop: PreflopConfig;
-  postflop: PostflopConfig;
-  abstraction: { flop?: number; turn?: number; river?: number };
-  solve: SolveConfig;
-}
-
-export interface Forecast {
-  engine: string;
-  nodes: number;
-  decisions: [number, number, number, number];
-  table_bytes: number;
-  limit_bytes: number | null;
-  fits: boolean;
-  notes: string[];
-}
-
-export interface Checked {
-  toml: string;
-  title: string;
-  players: string[];
-  config: Config;
-  forecast: Forecast;
-}
-
-export interface Example {
-  name: string;
-  about: string;
-  title: string;
-  config: Config;
-  toml: string;
-}
-
-export type Kind = 'exact16' | 'exact32' | 'sampling';
-export type Phase = 'queued' | 'preparing' | 'solving' | 'testing' | 'saving';
-
-export interface JobInfo {
-  task: 'new' | 'continue' | 'test';
-  phase: Phase;
-  note: string;
-  seconds: number;
-  steps: number;
-  rate: number;
-  time_limit: number | null;
-  step_limit: number | null;
-  target: number | null;
-  exploitability: number | null;
-  engine: Kind | null;
-  nodes: number | null;
-  table_bytes: number | null;
-}
-
-export interface Progress {
-  seconds: number;
-  steps: number;
-  ev: number[];
-  error: number[];
-  exploitability?: number;
-}
-
-export interface Gains {
-  steps: number;
-  ev: number[];
-  ev_error: number[];
-  gain: number[];
-  gain_error: number[];
-}
-
-export type Unit = 'bb' | 'prize';
-
-export interface Entry {
-  name: string;
-  title: string;
-  players: string[];
-  street: number;
-  unit: Unit;
-  engine: Kind | null;
-  resumable: boolean;
-  steps: number;
-  seconds: number;
-  saved: number | null;
-  size: number;
-  nodes: number | null;
-  exploitability: number | null;
-  gains: Gains | null;
-  job: JobInfo | null;
-  error: string | null;
-}
-
-export interface Details extends Entry {
-  config: Config | null;
-  toml: string | null;
-  /** Why it did not get the engine that suits it best. */
-  compromise: string | null;
-  history: Progress[];
-  result: Progress | null;
-}
-
-export interface Status {
-  version: string;
-  threads: number;
-  folder: string;
-  jobs: { name: string; job: JobInfo }[];
-}
-
-export type ActionKind = 'fold' | 'check' | 'call' | 'bet' | 'raise' | 'allin';
-
-export interface Offer {
-  node: number;
-  /** Cards on the table at that node. */
-  cards: number;
-  kind: ActionKind;
+export interface NodeAction {
+  index: number;
+  type: 'fold' | 'check' | 'call' | 'bet' | 'raise' | 'allin';
   label: string;
   amount: number;
-  share: number | null;
+  added: number;
+  color: ActionColor;
 }
 
-/** A value per combo; null where it is unknown. */
-export type PerCombo = (number | null)[];
-
-export interface Choice extends Offer {
-  frequency: number;
-  ev: number | null;
-  strategy: number[];
-  hand_ev: PerCombo;
-}
-
-export interface Step {
-  node: number;
-  player: number;
+export interface HistoryAction {
+  kind: 'action';
+  pathIndex: number;
+  seat: number;
+  position: string;
   street: number;
-  pot: number;
-  stack: number;
-  options: Offer[];
-  chosen: number;
+  label: string;
+  type: NodeAction['type'];
+  color: ActionColor;
+  chosen: number; // index of the action taken
+  stack: number; // seat's stack when it acted
+  actions: ActionRef[]; // every option that was available at this decision
 }
 
-export interface Seat {
-  name: string;
-  stack: number;
-  bet: number;
-  invested: number;
+export interface ActionRef {
+  label: string;
+  color: ActionColor;
+}
+
+export interface HistoryCard {
+  kind: 'card';
+  pathIndex: number;
+  street: number;
+  card: string; // first dealt card
+  cards: string[]; // every card dealt at this chance node (3 on the flop)
+}
+
+export interface Payoff {
+  seat: number;
+  position: string;
+  contributed: number;
+  won: number; // expected chips won from the pot
+  net: number; // won - contributed
   folded: boolean;
-  combos: number;
-  ev: number | null;
-  equity: number | null;
-  reach: number[];
-  hand_ev: PerCombo;
-  hand_equity: PerCombo;
+  equity?: number | null;
+  hands?: { category: string; pct: number }[]; // showdown made-hand mix
 }
 
-export interface View {
-  steps: number;
-  node: number;
-  kind: 'decision' | 'folded' | 'showdown';
-  street: number;
-  board: string[];
-  pot: number;
-  player: number | null;
-  to_call: number;
-  probability: number;
-  seats: Seat[];
-  choices: Choice[];
-  history: Step[];
-  unit: Unit;
-  ev_error: number | null;
-  /** Position in the lists of made hands and draws; 255 for impossible combos. */
-  made: number[];
-  draws: number[];
+export type HistoryEntry = HistoryAction | HistoryCard;
+
+/** A player still to act on this street, and their options if everybody before them checks, or folds to a bet. */
+export interface UpcomingPlayer {
+  seat: number;
+  position: string;
+  stack: number;
+  path: string[]; // to their turn
+  actions: ActionRef[]; // none for the big blind if everybody folds to it
 }
 
-export interface Runout {
-  cards: string[];
+/** Spot-bar hover preview: another decision (hovering a position's name). */
+export interface Preview {
+  path: string[];
+}
+
+export interface PlayerInfo {
+  seat: number;
+  position: string;
+  stack: number;
+  committed: number;
+  contributed: number;
+  folded: boolean;
+  allin: boolean;
+  isActor: boolean;
+  reach: number; // share of the starting range that gets here: how often this player plays like this
+  rangeCombos: number;
+  equity: number | null; // range-vs-range equity (live seats only)
+  ev?: number; // unless it is unknown
+  eqr?: number;
+}
+
+export interface MatrixCell {
+  hand: string;
   weight: number;
-  frequencies: number[];
+  freqs?: number[];
+  evs?: number[];
+  ev?: number;
+  equity?: number; // share of the pot without any more betting
+}
+
+export interface ComboInfo {
+  combo: string;
+  cls: number;
+  weight: number;
+  freqs: number[];
+  evs: number[] | null;
   ev: number | null;
-  equity: number | null;
 }
 
-export interface Report {
-  steps: number;
-  rows: Runout[];
+/** One exact hand at a node. */
+export interface HandInfo {
+  combo: string;
+  cls: number;
+  seat: number; // who holds it
+  weight: number; // how much of it that player's range still has here
+  equity: number | null; // against the ranges of the others; null once folded
+  freqs: number[] | null; // null: another player is to act, or the hand is not in the starting range
+  evs: number[] | null;
+  ev: number | null;
+  net?: number; // at a showdown: what it wins on average
 }
 
-export interface Terms {
-  combos: string[];
-  classes: string[];
-  combo_class: number[];
-  made: string[];
-  draws: string[];
+export interface NodeResponse {
+  type: 'decision' | 'chance' | 'terminal';
+  path: string[];
+  history: HistoryEntry[];
+  street: number;
+  streetName: string;
+  pot: number;
+  board: string[];
+  players: PlayerInfo[];
+  ranges: number[][]; // per seat, 169 class weights at this node; all 0 for those who have folded
+  dealer: number;
+  iteration: number;
+  sampled: boolean; // the solve deals random hands, so it has seen rare lines only a few times
+  unit: Unit; // of all EVs. Pots, stacks and bets are in bb in any case
+  perBb: number; // roughly what one bb is worth in that unit: 1, or the prize money behind it
+  evError: number; // typical standard error of the EVs of single hands; 0 if they are exact
+  // decision
+  actor?: number;
+  actorPosition?: string;
+  toCall?: number;
+  actions?: NodeAction[];
+  upcoming?: UpcomingPlayer[]; // in the order they act
+  matrix?: MatrixCell[];
+  combos?: ComboInfo[];
+  summary?: { freqs: number[]; evs: number[] | null; ev: number | null; combos: number };
+  // chance
+  /** What the hands are worth has not been asked for yet: no EVs, and equities only where they are easy to get. */
+  pending?: boolean;
+  chance?: { street: number; streetName: string; count: number; available: string[] };
+  // terminal
+  terminal?: {
+    kind: 'fold' | 'showdown';
+    text: string;
+    winners: number[];
+    payoffs: Payoff[];
+    winningHands?: { category: string; pct: number }[];
+    boardComplete?: boolean;
+  };
+  hand?: HandInfo; // if one was asked for
 }
 
-export interface RangeAnswer {
-  text: string;
-  combos: number;
-  weights: number[];
+export interface TreeInfo {
+  nodes: number;
+  decisionNodes: number | null; // null: not counted yet
+  players: number;
+  positions: string[];
+  algorithm: string; // what the solver picked: "exact (16-bit)", "exact (32-bit)" or "sampling"
+  abstraction: string;
 }
 
-export interface EquityAnswer {
-  share: number[];
-  error: number[];
-  combos: number[];
+export interface StatusResponse {
+  state: SolveState;
+  iteration: number;
+  progress: number; // 0 to 1, to whichever limit comes first
+  etaMs: number | null; // how long it still takes, if there is a way to tell
+  elapsedMs: number;
+  itersPerSec: number;
+  memoryMB: number | null; // of the solver's tables, if known
+  threads: number;
+  note: string; // what it is doing while it gets ready, or who it waits for
+  exploitability?: number | null; // bb per hand, exact heads-up solves only
+  accuracy?: Accuracy | null; // sampled solves, once somebody asked for it
+  error: string;
+  tree: TreeInfo | null;
+  config: StoredConfig | null;
+  unit: Unit;
+  spotId?: string;
+  label?: string;
+  source?: SolveSource;
+  savedIterations?: number; // iterations of the copy on disk (0 = not saved)
 }
 
-export interface IcmAnswer {
-  equities: number[];
-  /** Bubble factor of the player in the row when all-in against the one in the column. */
-  factors: (number | null)[][];
+/**
+ * What a check measures on a sampled solve: how much each seat could win more, in bb per hand,
+ * if the others went on playing the solve. At least that much: a longer check finds a little more.
+ */
+export interface Accuracy {
+  state: 'running' | 'done' | 'stopped' | 'error';
+  error: string;
+  progress: number; // 0 to 1
+  gain: number | null; // average over the seats; null until there are first numbers
+  margin: number | null; // its standard error
+  seats: { position: string; gain: number; margin: number }[];
+}
+
+/** Where the active solve came from: solved now, reused from disk, continued from disk, or opened from the library. */
+export type SolveSource = 'new' | 'cache' | 'resumed' | 'library';
+
+/** What the pages show of the settings of a solve. Amounts are in bb, seats in the order of the pages. */
+export interface StoredConfig {
+  players: number;
+  sb: number;
+  bb: number;
+  ante: number; // of each player
+  stacks: number[];
+  board: string;
+  pot: number;
+  allowLimp: AllowLimp;
+  preflopOnly?: boolean; // the hand ends with the betting before the flop
+  maxFlopPlayers?: number; // from preflop on; present when it limits them
+  positions: string[]; // names of the seats
+  extras?: string[]; // what else makes it another game: "Rake 5%", "BB ante 1", "ICM, 3 prizes"
+}
+
+/** A saved solve. */
+export interface LibraryEntry {
+  id: string;
+  label: string;
+  iterations: number;
+  updatedAt: number; // unix seconds
+  elapsedMs: number;
+  algorithm: string;
+  abstraction: string;
+  nodes: number;
+  fileBytes: number;
+  config: StoredConfig | null; // null: the file cannot be read
+  settings: Config | null; // all of them
+  players: number;
+  stacks: number[];
+  board: string;
+  exact: boolean; // the engine that counts everything
+  resumable: boolean;
+  busy: boolean; // being worked on, or waiting for it
+  error?: string; // it cannot be shown
+}
+
+export interface LibraryResponse {
+  dataDir: string;
+  solves: LibraryEntry[];
+}
+
+export type PrecomputeJobState = 'queued' | 'running' | 'done' | 'cached' | 'failed' | 'cancelled';
+
+export interface PrecomputeJob {
+  id: number;
+  label: string;
+  state: PrecomputeJobState;
+  spotId: string;
+  error: string;
+  iteration: number;
+  startIteration: number; // where a saved solve goes on
+  elapsedMs: number;
+  progress?: number; // current job only
+  itersPerSec?: number; // current job only
+  etaMs?: number | null;
+}
+
+export interface PrecomputeStatus {
+  state: 'idle' | 'waiting' | 'running';
+  current: PrecomputeJob | null;
+  queued: number;
+  completed: number;
+  failed: number;
+  cancelled: number;
+  others: number; // solves in the queue that were not started here
+  jobs: PrecomputeJob[];
+}
+
+/** Solves for the queue. */
+export interface PrecomputeRequest {
+  jobs: { label: string; config: Config; force?: boolean }[];
+}
+
+/** A table of My hand, as it is typed in. */
+export interface TableForm {
+  players: number;
+  stackMode: 'uniform' | 'perSeat';
+  stack: number;
+  stacks: number[];
+  blindUnit: BlindUnit; // of the next three
+  sb: number;
+  bb: number; // 1, unless blindUnit is chips
+  ante: number; // see anteMode
+  anteMode: AnteMode;
 }

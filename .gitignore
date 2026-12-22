@@ -3,4 +3,3 @@
 *.rkr
 node_modules
 /ui/dist
-/ui-gto/dist

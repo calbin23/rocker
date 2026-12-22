@@ -116,6 +116,10 @@ pub enum Limp {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct PreflopConfig {
+    /// The hand ends with the betting before the flop: the hands of those still in are compared
+    /// on a random board, as if everybody checked from then on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub only: bool,
     pub limp: Limp,
     pub open: Sizes,
     /// Open sizes for particular positions, e.g. `open_by_position = { SB = ["3bb"] }`.
@@ -258,6 +262,7 @@ fn yes() -> bool {
 impl Default for PreflopConfig {
     fn default() -> Self {
         PreflopConfig {
+            only: false,
             limp: Limp::Sb,
             open: Sizes::parse(&["2.5bb+1bb"]),
             open_by_position: BTreeMap::new(),
@@ -581,7 +586,7 @@ mod tests {
     #[test]
     fn written_files_keep_every_setting() {
         let texts = [
-            "[game]\nstacks = [100, 40, 100]\nante = 0.1\n[preflop]\nlimp = \"all\"\nopen_by_position = { SB = \"3bb\" }\n\
+            "[game]\nstacks = [100, 40, 100]\nante = 0.1\n[preflop]\nonly = true\nlimp = \"all\"\nopen_by_position = { SB = \"3bb\" }\n\
              [postflop.turn]\ndonk = []\nbet = \"geo\"\n[abstraction]\nriver = 99\n[rake]\npercent = 5\n[solve]\ncompress = true",
             "[spot]\nboard = \"As Kd 7h\"\npot = 5\nstacks = [10, 10]\nranges = [\"AA\", \"KK\"]\nnames = [\"A\", \"B\"]\n\
              [icm]\npayouts = [3, 2, 1]\nfield = [[10, 20]]\nbounties = [1, 2]\n[postflop.multiway]\nmax_raises = 0",

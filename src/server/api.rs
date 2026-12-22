@@ -159,6 +159,7 @@ struct Entry {
     gains: Option<Gains>,
     job: Option<JobInfo>,
     error: Option<String>,
+    config: Option<Config>,
 }
 
 impl Entry {
@@ -187,6 +188,7 @@ impl Entry {
             gains: header.and_then(|h| h.gains.clone()),
             job,
             error: found.failure.as_ref().map(|f| f.message.clone()).or(found.damage.clone()),
+            config: config.cloned(),
         }
     }
 
@@ -375,7 +377,6 @@ async fn list(State(desk): Shared) -> Answer {
 struct Details {
     #[serde(flatten)]
     entry: Entry,
-    config: Option<Config>,
     toml: Option<String>,
     /// Why it did not get the engine that suits it best.
     compromise: Option<&'static str>,
@@ -386,15 +387,14 @@ struct Details {
 async fn details(State(desk): Shared, Path(name): Path<String>) -> Answer {
     compute(move |_| {
         let found = desk.find(&name)?;
-        let config = Entry::config(&found).cloned();
         let header = found.header.as_ref();
         let live = found.job.as_ref().map(|j| j.live().history).filter(|h| !h.is_empty());
         let entry = Entry::new(&found);
+        let config = entry.config.as_ref();
         Ok(Details {
-            toml: config.as_ref().map(Config::to_toml),
-            compromise: config.as_ref().zip(entry.engine).and_then(|(c, chosen)| compromise(c, chosen)),
+            toml: config.map(Config::to_toml),
+            compromise: config.zip(entry.engine).and_then(|(c, chosen)| compromise(c, chosen)),
             entry,
-            config,
             history: live.or(header.map(|h| h.history.clone())).unwrap_or_default(),
             result: header.and_then(|h| h.result.clone()),
         })
@@ -481,6 +481,9 @@ struct At {
     /// Milliseconds for estimating values with the sampling engine.
     #[serde(default)]
     effort: u64,
+    /// Only the strategy, without values and equities. This takes no time.
+    #[serde(default)]
+    brief: bool,
 }
 
 /// Answers a question about a solve. `steps` tells how far the solve was.
@@ -511,8 +514,9 @@ where
 type Place = Result<Query<At>, QueryRejection>;
 
 async fn view(State(desk): Shared, Path(name): Path<String>, at: Place) -> Answer {
-    ask(desk, name, at, |s, at, board, gone| {
-        s.view_until(at.node, board, Duration::from_millis(at.effort.min(10_000)), gone)
+    ask(desk, name, at, |s, at, board, gone| match at.brief {
+        true => s.strategy(at.node, board),
+        false => s.view_until(at.node, board, Duration::from_millis(at.effort.min(10_000)), gone),
     })
     .await
 }

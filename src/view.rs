@@ -189,10 +189,6 @@ struct Effort<'a> {
     stop: &'a (dyn Fn() -> bool + Sync),
 }
 
-impl Effort<'_> {
-    const NONE: Effort<'static> = Effort { time: Duration::ZERO, stop: &|| false };
-}
-
 /// Raw numbers from either engine. Values are payoffs since the start of the hand.
 struct Numbers {
     /// `[player][combo]`
@@ -242,13 +238,22 @@ impl Solution {
         effort: Duration,
         stop: &(dyn Fn() -> bool + Sync),
     ) -> Result<View, String> {
+        self.look(node, board, Some(Effort { time: effort, stop }))
+    }
+
+    /// As [`Self::view`], but without values and equities. What is left is there at once.
+    pub fn strategy(&self, node: usize, board: &[Card]) -> Result<View, String> {
+        self.look(node, board, None)
+    }
+
+    fn look(&self, node: usize, board: &[Card], effort: Option<Effort>) -> Result<View, String> {
         let at = self.tree.nodes.get(node).ok_or("there is no such node")?;
         let board = self.board_at(node, board)?;
         let state = self.tree.state_at(node);
         let players = self.tree.rules.num_players;
         let active: Vec<usize> = state.players(state.active()).collect();
         let decision = at.kind == NodeKind::Decision;
-        let numbers = self.numbers(node, board, &active, Effort { time: effort, stop })?;
+        let numbers = self.numbers(node, board, &active, effort)?;
 
         let start = self.tree.rules.start_stacks;
         let invested = |p: usize| bb(start[p] - state.stack[p]);
@@ -356,7 +361,8 @@ impl Solution {
         (0..NUM_COMBOS).map(|c| if COMBO_MASKS[c] & dead == 0 { range.weights[c] } else { 0.0 }).collect()
     }
 
-    fn numbers(&self, node: usize, board: &[Card], active: &[usize], effort: Effort) -> Result<Numbers, String> {
+    /// Without an effort only the reach and the strategy.
+    fn numbers(&self, node: usize, board: &[Card], active: &[usize], effort: Option<Effort>) -> Result<Numbers, String> {
         let at = &self.tree.nodes[node];
         let decision = at.kind == NodeKind::Decision;
         let players = self.tree.rules.num_players;
@@ -367,7 +373,7 @@ impl Solution {
         let mut numbers = dispatch!(&self.solver, e => {
             let runout = &board[self.starting_board().len()..];
             if decision {
-                let v = e.view(node, runout)?;
+                let v = if effort.is_some() { e.view(node, runout)? } else { e.strategy_view(node, runout)? };
                 Numbers {
                     reach: v.reach.to_vec(),
                     strategy: v.strategy,
@@ -380,7 +386,7 @@ impl Solution {
                 // Take the decision that ended the hand one step further.
                 let parent = at.parent as usize;
                 let taken = node - self.tree.nodes[parent].first_child as usize;
-                let v = e.view(parent, runout)?;
+                let v = e.strategy_view(parent, runout)?;
                 let mut reach = v.reach.to_vec();
                 reach[v.player].iter_mut().zip(&v.strategy[taken]).for_each(|(r, s)| *r *= s);
                 Numbers { reach, strategy: vec![], action_ev: vec![], ev: vec![], equity: vec![], error: None }
@@ -394,7 +400,7 @@ impl Solution {
                 let mut rows = vec![0.0; actions * NUM_COMBOS];
                 s.strategy(node, board, &combos, &mut rows);
                 n.strategy = rows.chunks_exact(NUM_COMBOS).map(|r| r.to_vec()).collect();
-                if !effort.time.is_zero() {
+                if let Some(effort) = effort.filter(|e| !e.time.is_zero()) {
                     self.sample_values(s, node, board, active, effort, &mut n);
                 }
             }
@@ -402,7 +408,7 @@ impl Solution {
         });
         numbers.reach.iter_mut().for_each(clear);
         let possible = active.iter().all(|&p| numbers.reach[p].iter().any(|&r| r > 0.0));
-        if numbers.equity.is_empty() && active.len() > 1 && possible {
+        if effort.is_some() && numbers.equity.is_empty() && active.len() > 1 && possible {
             let ranges: Vec<&[f32; NUM_COMBOS]> = active.iter().map(|&p| numbers.reach[p][..].try_into().unwrap()).collect();
             let samples = if ranges.len() == 2 { 3_000 } else { 20_000 };
             let mut shares = hand_equities(&ranges, board, samples, 1).into_iter();
@@ -555,7 +561,7 @@ impl Solution {
             .into_par_iter()
             .map(|i| {
                 let flop = index.board(i);
-                let numbers = self.numbers(node, flop, &[], Effort::NONE)?;
+                let numbers = self.numbers(node, flop, &[], None)?;
                 let weights = likelihood(at.player as usize, 0..numbers.reach.len(), &numbers.reach);
                 Ok(Runout {
                     cards: flop.iter().rev().map(|c| c.to_string()).collect(),
@@ -591,7 +597,7 @@ impl Solution {
         let path = self.tree.path(node);
         let first = *path.iter().find(|&&n| self.tree.nodes[n].street == at.street).unwrap();
         let state = self.tree.state_at(first);
-        let numbers = self.numbers(first, board, &[], Effort::NONE)?;
+        let numbers = self.numbers(first, board, &[], None)?;
         // Players act in the order in which they do after the flop.
         let mut order: Vec<usize> = Vec::new();
         let n = self.tree.rules.num_players;
@@ -708,9 +714,10 @@ impl Solution {
             (_, Some(r)) if r.percent > 0.0 => ", raked",
             _ => "",
         };
+        let only = if config.preflop.only { ", preflop only" } else { "" };
         match (&config.game, &config.spot) {
-            (Some(g), _) if g.stacks.len() == 2 => format!("Heads-up, {}{extra}", list(&g.stacks, g.blinds[1])),
-            (Some(g), _) => format!("{} players, {}{extra}", g.stacks.len(), list(&g.stacks, g.blinds[1])),
+            (Some(g), _) if g.stacks.len() == 2 => format!("Heads-up, {}{only}{extra}", list(&g.stacks, g.blinds[1])),
+            (Some(g), _) => format!("{} players, {}{only}{extra}", g.stacks.len(), list(&g.stacks, g.blinds[1])),
             (_, Some(s)) => {
                 let players = if s.names.is_empty() { format!("{} players", s.stacks.len()) } else { s.names.join(" vs ") };
                 let pot = format_bb((s.pot / s.big_blind * UNITS_PER_BB).round() as i32);
@@ -809,6 +816,20 @@ mod tests {
     }
 
     #[test]
+    fn strategies_alone_are_the_same() {
+        let sampled = format!("{TURN}[solve]\nengine = \"sampling\"\n[abstraction]\nriver = 0\n");
+        for s in [solved(TURN, 10), solved(&sampled, 5_000)] {
+            for (line, board) in [("x b75%", "Ks9s4d3h"), ("x x", "Ks9s4d3h2c"), ("b75% f", "Ks9s4d3h")] {
+                let (node, board) = (s.follow(line).unwrap(), parse_cards(board).unwrap());
+                let (whole, brief) = (s.view(node, &board, Duration::ZERO).unwrap(), s.strategy(node, &board).unwrap());
+                assert!((0..2).all(|p| whole.seats[p].reach == brief.seats[p].reach), "{line}");
+                assert!(whole.choices.iter().zip(&brief.choices).all(|(a, b)| a.strategy == b.strategy && a.frequency == b.frequency));
+                assert!(brief.seats.iter().all(|s| s.ev.is_none() && s.equity.is_none() && s.hand_ev.is_empty()));
+            }
+        }
+    }
+
+    #[test]
     fn sampled_views_add_up() {
         let s = solved(&format!("{TURN}[solve]\nengine = \"sampling\"\n[abstraction]\nriver = 0\n"), 60_000);
         for (line, board) in [("", "Ks9s4d3h"), ("x b75%", "Ks9s4d3h"), ("x x", "Ks9s4d3h2c")] {
@@ -849,6 +870,18 @@ mod tests {
             // The rest still adds up.
             check_sums(&v, if engine == "exact" { 1e-3 } else { 0.05 });
         }
+    }
+
+    #[test]
+    fn solves_can_end_before_the_flop() {
+        let s = solved("[game]\nstacks = [100, 100]\n[preflop]\nonly = true\n[solve]\nthreads = 2\n", 20_000);
+        assert_eq!(s.tree.stats().decisions[1..], [0, 0, 0]);
+        assert!(Solution::title(&s.config).ends_with("preflop only"));
+        let v = look(&s, "r2.5 c", "");
+        assert!(v.kind == Kind::Showdown && v.street == 0 && v.board.is_empty());
+        assert_eq!((v.pot, v.seats[0].stack), (5.0, 97.5));
+        check_sums(&v, 0.0);
+        check_sums(&look(&s, "", ""), 0.05);
     }
 
     #[test]

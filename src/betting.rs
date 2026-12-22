@@ -27,7 +27,7 @@ pub enum Outcome {
     Decision,
     /// Everyone but one player has folded.
     FoldOut,
-    /// The river betting is over, or nobody can bet any more.
+    /// The river betting is over, or nobody can bet any more, or the solve ends before the flop.
     Showdown,
 }
 
@@ -183,7 +183,8 @@ impl Rules {
                 s.to_act = p;
                 return Outcome::Decision;
             }
-            if s.street == RIVER || with_chips <= 1 {
+            let last_street = s.street == RIVER || s.street == PREFLOP && self.config.preflop.only;
+            if last_street || with_chips <= 1 {
                 return Outcome::Showdown;
             }
             s.street += 1;
@@ -501,6 +502,21 @@ mod tests {
         // Betting is capped at what the opponent can call.
         let r = rules("[game]\nstacks = [100, 10]\n[preflop]\nopen = \"allin\"");
         assert!(r.actions(&r.start().0).contains(&Action::AllIn(10_000)));
+    }
+
+    #[test]
+    fn a_hand_can_end_before_the_flop() {
+        let r = rules("[game]\nstacks = [100, 100, 100]\n[preflop]\nonly = true");
+        let raised = [Action::Raise(2500), Action::Call];
+        assert_eq!(play(&r, &raised).1, Outcome::Decision);
+        let (s, o) = play(&r, &[raised[0], raised[1], Action::Call]);
+        assert_eq!((o, s.street, s.pot()), (Outcome::Showdown, PREFLOP, 7500));
+        // Nobody is all-in: the chips that are left stay where they are.
+        assert_eq!(s.stack[..3], [97_500; 3]);
+        assert_eq!(play(&r, &[Action::Fold, Action::Fold]).1, Outcome::FoldOut);
+        // It says nothing about a spot, which starts later.
+        let spot = "[spot]\nboard = \"AsKd2c\"\npot = 10\nstacks = [95, 95]\nranges = [\"AA\", \"KK\"]\n[preflop]\nonly = true";
+        assert_eq!(play(&rules(spot), &[Action::Check, Action::Check]).0.street, TURN);
     }
 
     #[test]

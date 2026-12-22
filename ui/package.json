@@ -10,13 +10,10 @@
     "dev": "vite",
     "build": "vite build",
     "check": "svelte-check --fail-on-warnings",
-    "test": "vitest run",
-    "format": "prettier --write ."
+    "test": "vitest run"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.4.0",
-    "prettier": "^3.10.3",
-    "prettier-plugin-svelte": "^4.2.0",
     "svelte": "^5.63.0",
     "svelte-check": "^4.8.2",
     "typescript": "^6.0.3",

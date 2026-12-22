@@ -137,6 +137,15 @@ impl<C: Cell> Solver<C> {
     /// Strategy, reach, equity and expected values at a decision node. `runout` lists the
     /// cards dealt after the starting board; it may be longer than needed.
     pub fn view(&self, node: usize, runout: &[Card]) -> Result<NodeView, String> {
+        self.look(node, runout, true)
+    }
+
+    /// As [`Self::view`], but only the strategy and the reach, which are read off the tables.
+    pub fn strategy_view(&self, node: usize, runout: &[Card]) -> Result<NodeView, String> {
+        self.look(node, runout, false)
+    }
+
+    fn look(&self, node: usize, runout: &[Card], values: bool) -> Result<NodeView, String> {
         let target = self.tree.nodes[node];
         if target.num_actions == 0 {
             return Err("the hand is over at this node".into());
@@ -195,6 +204,9 @@ impl<C: Cell> Solver<C> {
             ev: Default::default(),
             equity: Default::default(),
         };
+        if !values {
+            return Ok(view);
+        }
         for hero in 0..2 {
             let compatible = compatible_reach(level, hero, &reach[1 - hero]);
             let least = LEAST * reach[1 - hero].iter().sum::<f32>();

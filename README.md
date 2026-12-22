@@ -32,52 +32,30 @@ and 400 MB in `~/.cache/roker` (or `$ROKER_CACHE`), where later solves find the 
 
 ## Graphical interface
 
-There are two interfaces to choose from. They work on the same solves, and can be open at the same
-time. Each one becomes part of the program if it is built first, which takes
+The interface becomes part of the program if it is built first, which takes
 [Node.js](https://nodejs.org) 22.12 or later:
 
 ```sh
 (cd ui && npm ci && npm run build)
-(cd ui-gto && npm ci && npm run build)
 cargo build --release
-roker serve                        # then open one of the two addresses
+roker serve                        # then open http://localhost:8118
 ```
 
-| Address | Folder | What it is for |
-| --- | --- | --- |
-| <http://localhost:8118/> | [ui](ui) | Everything that roker can do |
-| <http://localhost:8118/gto/> | [ui-gto](ui-gto) | The same settings and tools, and studying in the style of GTO Wizard, with a quiz and advice for a hand you played |
-
-### Roker's own interface
-
-- **New solve** sets up a hand or a spot: players, stacks, ranges, bet sizes, prizes and rake. The
-  size of the solve is shown all the time, and everything can be edited as a configuration file too.
-- **Solves** shows the progress of the solve that is running, the queue behind it, and all stored
-  solves. These can be continued, tested, renamed, reduced to their strategies or deleted.
-- **Study** goes through a solve action by action. The grid shows strategies, ranges, values or
-  equities; next to it are single combinations, made hands and draws, and comparisons of all flops
-  or next cards. Pointing at a player's name in the hand so far shows the range of that earlier
-  decision and how it was played. Any postflop spot can be passed on to *New solve*, to refine it.
-  Keys: `1` to `9` take an action, `←` goes back, and `Esc` clears the selection.
-- **Tools** calculates the equity of ranges and the value of stacks in prize money.
-
-### The other interface
-
 - **Study** goes through a hand on a 13 × 13 grid, which shows strategies, EVs, equities or ranges.
-  *Change* opens a window with the settings of a new solve, the library of stored ones, which can be
-  continued there, and the queue, where the same spot can be solved for several numbers of players and
-  stacks. Settings can be kept under a name.
+  Pointing at a player's name in the hand so far shows the range of that decision and how it was
+  played. *Change* opens a window with the settings of a new solve, the library of stored ones, which
+  can be continued there, and the queue, where the same spot can be solved for several numbers of
+  players and stacks. Settings can be kept under a name. A solve can end before the flop, which makes
+  it much smaller and faster. Solves are named after their settings, such as *6-max 100bb, preflop
+  only, open 2.5bb*.
 - **Quiz** picks a spot of a solve and a hand, and says how good your choice was.
 - **My hand** takes a table, your cards and what everybody did, and says what to do next, and why.
 - **Tools** calculates the equity of ranges and the value of stacks in prize money.
 - Underlined words are explained when you point at them, and in the glossary.
 
 EVs are counted from the start of the hand here, so folding the big blind is worth −1 bb and not 0. In
-solves with prizes (ICM) they are prize money. Some things are only in roker's own interface: comparing
-all flops or next cards, made hands and draws, passing a spot on to a new solve, the course of the
-exploitability, and renaming or shrinking stored solves.
-
-### Both
+solves with prizes (ICM) they are prize money. The sampling engine does not store EVs. They are
+estimated for the spot on screen, which takes about half a second after its strategy is there.
 
 Solves are stored in the folder `solves`, unless `roker serve FOLDER` names another one, and are the
 same files that the command line uses. Only programs on the same computer can connect. Ctrl-C stops
@@ -140,7 +118,7 @@ the pot on every street until all-in (`geo`), and `allin`.
 
 | Section | Keys (default) |
 | --- | --- |
-| `[preflop]` | `limp` (`"sb"`; or `"none"`, `"all"`), `open` (`2.5bb+1bb`), `open_by_position` (e.g. `{ SB = ["3bb"] }`), `3bet` (`3x+1x`), `3bet_oop` (`4x+1x`), `4bet` (`2.3x`), `4bet_oop`, `5bet` (`allin`), `max_flop_players` (3), `cold_call_raises` (1: players with no money in may call up to this many raises), `allin_below` (20: always offer all-in up to this stack), `allin_threshold` (0.5: raises of more than this share of the stack become all-in) |
+| `[preflop]` | `only` (false: with `true` the hand ends with the betting before the flop, and hands are compared as if everybody checked to the river), `limp` (`"sb"`; or `"none"`, `"all"`), `open` (`2.5bb+1bb`), `open_by_position` (e.g. `{ SB = ["3bb"] }`), `3bet` (`3x+1x`), `3bet_oop` (`4x+1x`), `4bet` (`2.3x`), `4bet_oop`, `5bet` (`allin`), `max_flop_players` (3), `cold_call_raises` (1: players with no money in may call up to this many raises), `allin_below` (20: always offer all-in up to this stack), `allin_threshold` (0.5: raises of more than this share of the stack become all-in) |
 | `[postflop]` | `bet` (`50%`), `raise` (`60%`), `donk` (same as `bet`; `[]` for none), `max_raises` (2 per street), `allin_spr` (1.5: always offer all-in up to this stack-to-pot ratio), `allin_threshold` (0.67). Subsections `flop`, `turn`, `river` and `multiway` can override the first four. |
 | `[icm]` | `payouts`, `others` (stacks at other tables), `field` (`[[100, 25]]` for 100 more players with 25 each), `bounties` (paid at once for knocking out each player) |
 | `[rake]` | `percent`, `cap` (none), `no_flop_no_drop` (true) |
@@ -227,8 +205,8 @@ in percent of the pot, as geometric means over 15 turn spots:
 cargo test                # includes comparisons with slow reference implementations
 cargo clippy --all-targets
 
-cd ui                     # or ui-gto
-npm run dev               # the interface with live updates on port 5173 (ui-gto: 5174); needs `roker serve`
+cd ui
+npm run dev               # the interface with live updates on port 5173; needs `roker serve`
 npm run check             # types
 npm test
 ```
@@ -236,9 +214,9 @@ npm test
 The library behind the command line starts in [src/solve.rs](src/solve.rs) (set up and run a solve),
 [src/view.rs](src/view.rs) (read results) and [src/store.rs](src/store.rs) (files). The server is in
 [src/server](src/server): [desk.rs](src/server/desk.rs) runs the solves and
-[api.rs](src/server/api.rs) answers the interfaces, which are written in Svelte and TypeScript and
-live in [ui](ui) and [ui-gto](ui-gto). The second one was made for another solver:
-[ui-gto/src/lib/roker](ui-gto/src/lib/roker) translates between its pages and roker.
+[api.rs](src/server/api.rs) answers the interface, which is written in Svelte and TypeScript and lives
+in [ui](ui). Its pages were made for another solver:
+[ui/src/lib/roker](ui/src/lib/roker) translates between them and roker.
 
 ## Ideas
 
