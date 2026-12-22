@@ -48,8 +48,8 @@ roker serve                        # then open http://localhost:8118
 - **Study** goes through a solve action by action. The grid shows strategies, ranges, values or
   equities; next to it are single combinations, made hands and draws, and comparisons of all flops
   or next cards. Pointing at a player's name in the hand so far shows the range of that earlier
-  decision and how it was played. Any postflop spot can be passed on to *New solve*, to refine it. Keys: `1` to `9`
-  take an action, `←` goes back, and `Esc` clears the selection.
+  decision and how it was played. Any postflop spot can be passed on to *New solve*, to refine it.
+  Keys: `1` to `9` take an action, `←` goes back, and `Esc` clears the selection.
 - **Tools** calculates the equity of ranges and the value of stacks in prize money.
 
 Solves are stored in the folder `solves`, unless `roker serve FOLDER` names another one, and are the
@@ -211,6 +211,40 @@ The library behind the command line starts in [src/solve.rs](src/solve.rs) (set 
 [src/server](src/server): [desk.rs](src/server/desk.rs) runs the solves and
 [api.rs](src/server/api.rs) answers the interface, which is written in Svelte and TypeScript and
 lives in [ui](ui).
+
+## Ideas
+
+None of this exists yet. The first four are planned in this order; the rest is open.
+
+1. **Trainer**: play hands against a stored solve and see after each decision how much value it lost.
+2. **Blockers and dice**: which of the opponent's calls and folds a hand makes less likely, and a
+   random number to play mixed strategies with.
+3. **Node locking**: fix what a player does at some point and solve again, to find the best answer to
+   a known tendency.
+4. **Hand history review**: read hands that were played, for example in the open
+   [PHH](https://phh.readthedocs.io/) format, find them in a solve and score every decision.
+
+**Studying**
+
+- Compare two solves side by side, with the differences highlighted
+- Solve a spot exactly on a weighted set of flops and average the results
+- Notes and bookmarks for interesting spots
+- Export grids as images and strategies as CSV
+
+**Solving**
+
+- Find good bet sizes automatically, by
+  [moving them between short solves](https://ojs.aaai.org/index.php/AAAI/article/view/8401/8260)
+- Refine spots without taking the ranges as given, by
+  [safe subgame solving](https://arxiv.org/abs/1705.02955)
+- Better answers to lines that are never played in equilibrium, by quantal response equilibrium, in
+  which players sometimes make mistakes
+
+**Tournaments and other games**
+
+- [Future game simulation](https://icmizer.com/en/blog/how-fgs-future-game-simulation-calculator-works),
+  which adds the blinds of the next hands to ICM
+- Straddles, short deck and pot-limit Omaha
 
 ## Literature
 
