@@ -6,12 +6,26 @@ use std::ops::Range;
 
 impl Solver {
     /// Names and contents of all tables.
-    pub fn tables(&self) -> [(&'static str, &[u8]); 2] {
-        [("regrets", as_bytes(self.regrets.as_slice())), ("sums", as_bytes(self.sums.as_slice()))]
+    pub fn tables(&self) -> Vec<(&'static str, &[u8])> {
+        let mut all = vec![("regrets", as_bytes(self.regrets.as_slice())), ("sums", as_bytes(self.sums.as_slice()))];
+        all.extend(self.line.tables());
+        all
     }
 
-    pub fn tables_mut(&mut self) -> [(&'static str, &mut [u8]); 2] {
-        [("regrets", as_bytes_mut(self.regrets.as_mut_slice())), ("sums", as_bytes_mut(self.sums.as_mut_slice()))]
+    pub fn tables_mut(&mut self) -> Vec<(&'static str, &mut [u8])> {
+        let mut all = vec![("regrets", as_bytes_mut(self.regrets.as_mut_slice())), ("sums", as_bytes_mut(self.sums.as_mut_slice()))];
+        all.extend(self.line.tables_mut());
+        all
+    }
+
+    /// How often hands stray from their strategies on a line that was played, which is needed
+    /// besides these to know who holds what.
+    pub fn slip_table(&self) -> Option<(&'static str, &[u8])> {
+        self.line.tables().into_iter().next()
+    }
+
+    pub fn slip_table_mut(&mut self) -> Option<(&'static str, &mut [u8])> {
+        self.line.tables_mut().into_iter().next()
     }
 
     /// Continues with the deal after `deals` whose tables have been restored.

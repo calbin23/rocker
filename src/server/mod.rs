@@ -4,6 +4,7 @@
 mod api;
 mod assets;
 mod desk;
+mod hands;
 
 use axum::Router;
 use axum::extract::Request;
@@ -193,6 +194,25 @@ mod tests {
             assert!(answer.0 == status && answer.1["error"].is_string(), "{path}: {answer:?}");
         }
         assert_eq!(post(at, "/api/solves/a%20b/stop", "", Value::Null).0, 409);
+
+        // Hands that were played have a list of their own.
+        let history = folder.join("history");
+        std::fs::create_dir_all(&history).unwrap();
+        std::fs::write(history.join("a_holdem.txt"), include_str!("../../tests/winamax.txt")).unwrap();
+        let hands = get(at, &format!("/api/hands?folder={}", folder.display()), "").1;
+        assert_eq!((&hands["folder"], &hands["sessions"][0]["hands"][1]["position"]), (&json!(history), &json!("BB")));
+        let session = get(at, &format!("/api/hands/session?folder={}&file=a_holdem.txt", folder.display()), "").1;
+        assert!(session[0]["actions"][6]["act"] == "sb" && session[0]["order"]["names"][0] == "UTG" && session[1]["gone"] == 1, "{session}");
+        assert_eq!(get(at, "/api/hands?folder=/no/such/folder", "").0, 422);
+        assert_eq!(get(at, &format!("/api/hands/session?folder={}&file=../a.rkr", folder.display()), "").0, 422);
+        let request = json!({ "folder": folder, "file": "a_holdem.txt", "ids": ["42-51-1791565000"], "seconds": 0.2 });
+        assert_eq!(post(at, "/api/hands/reviews", "", request).1["started"], json!(["42-51-1791565000"]));
+        while get(at, "/api/status", "").1["jobs"] != json!([]) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let reviews = get(at, "/api/hands/reviews", "").1;
+        assert!(reviews[0]["street"] == 0 && reviews[0]["judged"]["decisions"][0]["options"][1]["kind"] == "call", "{reviews}");
+        assert_eq!(get(at, "/api/solves", "").1.as_array().unwrap().len(), 1);
         runtime.shutdown_background();
         std::fs::remove_dir_all(&folder).unwrap();
     }

@@ -128,6 +128,15 @@ pub struct Walker<'a> {
     num_views: usize,
     classes: ClassWeights,
     frames: [Frame; 4],
+    /// Next step of the line that was played, and its node; the node does not exist if there is
+    /// none or somebody has left the line.
+    step: usize,
+    expected: usize,
+    /// What counts of everything that is learned after being steered here, see [`super::line`].
+    scale: f32,
+    /// How much more the current deal counts after a step of that line, and whether there was one.
+    pub late: f32,
+    after: bool,
     /// Stack of vectors for the recursion.
     arena: Vec<F8>,
     top: usize,
@@ -155,6 +164,11 @@ impl<'a> Walker<'a> {
             num_views: 0,
             classes: ClassWeights::default(),
             frames: Default::default(),
+            step: 0,
+            expected: usize::MAX,
+            scale: 1.0,
+            late: 1.0,
+            after: false,
             arena: vec![F8::zero(); solver.arena_len],
             top: 0,
         }
@@ -180,7 +194,10 @@ impl<'a> Walker<'a> {
         self.classes.share.clear();
     }
 
-    fn begin(&mut self, hero: usize) {
+    fn begin(&mut self, hero: usize, id: usize) {
+        self.scale = 1.0;
+        self.after = false;
+        self.go_to(self.solver.line.from(id));
         self.hero = hero;
         self.items.weigh(self.cards, &self.deal, hero);
         self.num_views = 0;
@@ -191,8 +208,8 @@ impl<'a> Walker<'a> {
 
     /// Runs one traversal on the current deal and returns the hero's expected payoff.
     pub fn traverse(&mut self, hero: usize) -> f64 {
-        self.begin(hero);
-        let others = ((1u16 << self.cards.num_players) - 1) & !(1 << hero);
+        self.begin(hero, 0);
+        let others = self.solver.seated & !(1 << hero);
         // SAFETY: the arena is empty.
         let values = unsafe { self.group_values(0, others) };
         values.iter().fold(F8::zero(), |s, &v| s + v).to_array().iter().map(|&x| x as f64).sum()
@@ -221,7 +238,7 @@ impl<'a> Walker<'a> {
     /// `emit(combo, probability, value)` for all of them. `folded` says that the hero has just
     /// folded; `alive` holds the other players still in.
     pub fn hand_values(&mut self, hero: usize, id: usize, alive: u16, folded: bool, mut emit: impl FnMut(u16, f32, f32)) {
-        self.begin(hero);
+        self.begin(hero, id);
         let street = self.cards.first_street;
         let mut by_item = vec![0.0; self.items.len()];
         if folded {
@@ -284,6 +301,9 @@ impl<'a> Walker<'a> {
                 NodeKind::Decision if node.player as usize == self.hero => {
                     return unsafe { self.act(id, street, alive, reach, out) };
                 }
+                NodeKind::Decision if id == self.expected => {
+                    return unsafe { self.steer(id, street, alive, reach, out) };
+                }
                 NodeKind::Decision => {
                     let player = node.player;
                     id = self.sample(id);
@@ -323,25 +343,45 @@ impl<'a> Walker<'a> {
 
     /// Chooses an action for a sampled opponent and returns the node it leads to.
     fn sample(&mut self, id: usize) -> usize {
+        let node = &self.solver.tree.nodes[id];
+        let sigma = self.opponent(id);
+        node.first_child as usize + self.draw(&sigma[..node.num_actions as usize])
+    }
+
+    /// Information set of the sampled hand of the player to act.
+    fn set_of(&self, id: usize) -> usize {
+        let node = &self.solver.tree.nodes[id];
+        self.slices[node.street as usize] + self.groups[node.street as usize][node.player as usize] as usize
+    }
+
+    /// Strategy of a sampled opponent, which is added to the average.
+    #[inline(always)]
+    fn opponent(&mut self, id: usize) -> [f32; MAX_ACTIONS] {
         let s = self.solver;
         let node = &s.tree.nodes[id];
-        let (street, n) = (node.street as usize, node.num_actions as usize);
-        let group = self.slices[street] + self.groups[street][node.player as usize] as usize;
-        let first = s.offsets[node.index as usize] as usize + group * n;
+        let n = node.num_actions as usize;
+        let first = s.offsets[node.index as usize] as usize + self.set_of(id) * n;
         let mut sigma = [0.0f32; MAX_ACTIONS];
         // SAFETY: the cells belong to the node, and all threads use `Racy` to change them.
         unsafe {
             self.task.others.row(first, &mut sigma[..n]);
             if let Some(average) = self.task.average {
+                let weight = self.weights()[1] * self.scale;
                 for (a, &p) in sigma[..n].iter().enumerate() {
                     let cell = Racy::new(average.as_ptr().add(first + a));
-                    cell.set(cell.get() + self.task.weights[1] * p);
+                    cell.set(cell.get() + weight * p);
                 }
             }
         }
+        sigma
+    }
+
+    /// Draws one of the actions.
+    #[inline(always)]
+    fn draw(&mut self, sigma: &[f32]) -> usize {
         let mut u = self.rng.uniform();
-        let mut choice = n - 1;
-        for (a, &p) in sigma[..n].iter().enumerate() {
+        let mut choice = sigma.len() - 1;
+        for (a, &p) in sigma.iter().enumerate() {
             if u < p {
                 choice = a;
                 break;
@@ -353,7 +393,62 @@ impl<'a> Walker<'a> {
         while sigma[choice] <= 0.0 {
             choice -= 1;
         }
-        node.first_child as usize + choice
+        choice
+    }
+
+    /// Sets the step of the played line that comes next.
+    #[inline(always)]
+    fn go_to(&mut self, step: usize) {
+        self.step = step;
+        self.expected = self.solver.line.node(step);
+    }
+
+    /// Weights of the current deal for what is learned at this point: for the regrets, and for
+    /// the average strategies.
+    #[inline(always)]
+    fn weights(&self) -> [f32; 2] {
+        let late = if self.after { self.late } else { 1.0 };
+        self.task.weights.map(|w| w * late)
+    }
+
+    /// Chooses an action for a sampled opponent at the next step of the line that was played, and
+    /// goes on along it if that is the one. Returns the node, and how much less than usual counts
+    /// what comes after it: with `steered`, the step is taken more often than it should be.
+    fn sample_on_line(&mut self, id: usize, steered: bool) -> (usize, f32) {
+        let s = self.solver;
+        let step = s.line.step(self.step);
+        let set = self.set_of(id);
+        let mut sigma = self.opponent(id);
+        s.line.mix(self.step, set, &mut sigma[..step.actions]);
+        let drawn = if steered { step.steered(&sigma[..step.actions]) } else { sigma };
+        let choice = self.draw(&drawn[..step.actions]);
+        if choice == step.taken {
+            self.go_to(self.step + 1);
+        }
+        (s.tree.nodes[id].first_child as usize + choice, sigma[choice] / drawn[choice])
+    }
+
+    /// Goes on after a decision of another player on the line that was played.
+    ///
+    /// # Safety
+    /// As for [`Self::walk`].
+    unsafe fn steer(&mut self, id: usize, street: u8, alive: u16, reach: *const F8, out: *mut F8) {
+        let s = self.solver;
+        let (step, scale, after, bottom) = (self.step, self.scale, self.after, self.top);
+        let (child, ratio) = self.sample_on_line(id, self.task.learn.is_some());
+        self.after = true;
+        let alive = alive & !(((s.tree.actions[child] == Action::Fold) as u16) << s.tree.nodes[id].player);
+        let len = self.len[street as usize];
+        let factor = F8::splat(ratio);
+        self.scale *= ratio;
+        unsafe {
+            let scaled = self.alloc(len);
+            (0..len).for_each(|i| *scaled.add(i) = *reach.add(i) * factor);
+            self.walk(child, street, alive, scaled, out);
+            (0..len).for_each(|i| *out.add(i) = *out.add(i) * factor);
+        }
+        (self.scale, self.after, self.top) = (scale, after, bottom);
+        self.go_to(step);
     }
 
     /// Decision of the hero: tries every action.
@@ -364,16 +459,30 @@ impl<'a> Walker<'a> {
         let len = self.len[st];
         let first = s.offsets[node.index as usize] as usize + self.slices[st] * n;
         let bottom = self.top;
+        let (played, after) = ((id == self.expected).then_some(self.step), self.after);
         unsafe {
             let sigma = self.alloc(n * len);
             let values = self.alloc(n * len);
             let next = self.alloc(len);
             self.task.hero.rows(first, n, &self.items.present[st], len, sigma);
+            let slips = played.map(|k| {
+                let slips = self.alloc((n + 1) * len);
+                s.line.slips(k, self.slices[st], &self.items.present[st], len, slips);
+                slips
+            });
             for a in 0..n {
                 let child = node.first_child as usize + a;
                 let (sigma, value) = (sigma.add(a * len), values.add(a * len));
                 for i in 0..len {
                     *next.add(i) = *reach.add(i) * *sigma.add(i);
+                }
+                if let (Some(k), Some(slips)) = (played, slips) {
+                    let kept = slips.add(n * len);
+                    for i in 0..len {
+                        *next.add(i) = (*next.add(i)).mul_add(*kept.add(i), *reach.add(i) * *slips.add(a * len + i));
+                    }
+                    self.go_to(if a == s.line.step(k).taken { k + 1 } else { k });
+                    self.after = true;
                 }
                 if s.tree.actions[child] == Action::Fold {
                     let payoff = self.after_fold(child);
@@ -389,13 +498,31 @@ impl<'a> Walker<'a> {
                 }
                 *out.add(i) = v;
             }
+            self.after = after;
             if let Some(regrets) = self.task.learn {
                 let cells = regrets.as_ptr().add(first);
                 let (values, out) = (values.cast::<f32>().cast_const(), out.cast::<f32>().cast_const());
-                let weight = self.task.weights[0];
-                let floor = -s.floor * weight;
+                let whole = self.weights()[0];
+                let (weight, floor) = (whole * self.scale, -s.floor * whole);
                 let present = &self.items.present[st][..];
                 with_const!(n, N => add_regrets::<N>(cells, n, present, len * LANES, values, out, weight, floor));
+            }
+            if let (Some(k), Some(slips)) = (played, slips) {
+                self.go_to(k);
+                // Not while a response to the average strategies is being trained.
+                if self.task.average.is_some() {
+                    self.need_mass(st);
+                    let weight = self.task.weights[0] * self.late * self.scale;
+                    let mass = self.mass[st].as_ptr().cast::<f32>();
+                    s.line.learn(k, self.slices[st], &self.items.present[st], len * LANES, values.cast::<f32>(), mass, weight);
+                }
+                for i in 0..len {
+                    let mut v = *out.add(i) * *slips.add(n * len + i);
+                    for a in 0..n {
+                        v = (*values.add(a * len + i)).mul_add(*slips.add(a * len + i), v);
+                    }
+                    *out.add(i) = v;
+                }
             }
         }
         self.top = bottom;
@@ -412,6 +539,7 @@ impl<'a> Walker<'a> {
             let node = &s.tree.nodes[id];
             let terminal = node.index as usize;
             match node.kind {
+                NodeKind::Decision if id == self.expected => id = self.sample_on_line(id, false).0,
                 NodeKind::Decision => id = self.sample(id),
                 NodeKind::FoldOut => return self.payoff(terminal, None),
                 NodeKind::Showdown => {

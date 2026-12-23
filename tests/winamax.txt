@@ -1,0 +1,130 @@
+Winamax Poker - Tournament "Sunday "Big" Déj" buyIn: 0.22€ + 0.03€ level: 1 - HandId: #42-7-1791561229 - Holdem no limit (25/100/200) - 2026/10/09 15:53:49 UTC
+Table: 'Sunday "Big" Déj(123456789)#034' 6-max (real money) Seat #4 is the button
+Seat 1: Alba (30987, 0.16€ bounty)
+Seat 2: he folds (a lot) (19975, 0.11€ bounty)
+Seat 3: me (19788, 0.11€ bounty)
+Seat 4: me too (35118, 0.16€ bounty)
+Seat 5: Édouard (79473, 0.16€ bounty)
+Seat 6: x.Y-z (19350, 0.11€ bounty)
+*** ANTE/BLINDS ***
+Édouard posts ante 25
+x.Y-z posts ante 25
+Alba posts ante 25
+he folds (a lot) posts ante 25
+me posts ante 25
+me too posts ante 25
+Édouard posts small blind 100
+x.Y-z posts big blind 200
+Dealt to me [Ks As]
+*** PRE-FLOP *** 
+Alba folds
+he folds (a lot) raises 650 to 850
+me raises 1350 to 2200
+me too folds
+Édouard folds
+x.Y-z folds
+he folds (a lot) calls 1350
+*** FLOP *** [5c 6d 4c]
+he folds (a lot) checks
+me checks
+*** TURN *** [5c 6d 4c][Kc]
+he folds (a lot) bets 17750 and is all-in
+me calls 17563 and is all-in
+*** RIVER *** [5c 6d 4c Kc][Ac]
+*** SHOW DOWN ***
+me shows [Ks As] (Two pairs : Aces and Kings)
+he folds (a lot) shows [Tc Qd] (Flush Ace high)
+he folds (a lot) collected 40163 from pot
+*** SUMMARY ***
+Total pot 40163 | No rake
+Board: [5c 6d 4c Kc Ac]
+Seat 2: he folds (a lot) showed [Tc Qd] and won 40163 with Flush Ace high
+Seat 3: me showed [Ks As] and lost with Two pairs : Aces and Kings
+
+
+Winamax Poker - Tournament "Sunday "Big" Déj" buyIn: 0.22€ + 0.03€ level: 1 - HandId: #42-8-1791561300 - Omaha pot limit (25/100/200) - 2026/10/09 15:55:00 UTC
+Table: 'Sunday "Big" Déj(123456789)#034' 6-max (real money) Seat #5 is the button
+Seat 1: Alba (30962, 0.16€ bounty)
+*** SUMMARY ***
+Total pot 0 | No rake
+
+
+Winamax Poker - Tournament "Sunday "Big" Déj" buyIn: 0.22€ + 0.03€ level: 11 - HandId: #42-40-1791564607 - Holdem no limit (140/600/1200) - 2026/10/09 16:50:07 UTC
+Table: 'Sunday "Big" Déj(123456789)#034' 6-max (real money) Seat #5 is the button
+Seat 1: me (19860, 0.11€ bounty)
+Seat 2: Alba (13800, 0.16€ bounty)
+Seat 4: just here (74820, 0.16€ bounty)
+Seat 5: Édouard (174820, 0.16€ bounty)
+*** ANTE/BLINDS ***
+me posts ante 140
+Alba posts ante 140
+Édouard posts ante 140
+me posts big blind 1200
+Dealt to me [7c Th]
+*** PRE-FLOP *** 
+Alba folds
+Édouard calls 1200
+me checks
+*** FLOP *** [9s 6s 4d]
+me checks
+Édouard checks
+*** TURN *** [9s 6s 4d][2c]
+me bets 2400
+Édouard calls 2400
+*** RIVER *** [9s 6s 4d 2c][3c]
+me bets 5400
+Édouard folds
+me collected 13020 from pot
+*** SUMMARY ***
+Total pot 13020 | No rake
+Board: [9s 6s 4d 2c 3c]
+Seat 1: me (big blind) won 13020
+
+
+Winamax Poker - Tournament "Sunday "Big" Déj" buyIn: 0.22€ + 0.03€ level: 12 - HandId: #42-51-1791565000 - Holdem no limit (40/175/350) - 2026/10/09 16:56:40 UTC
+Table: 'Sunday "Big" Déj(123456789)#034' 6-max (real money) Seat #1 is the button
+Seat 1: Alba (13814, 0.16€ bounty)
+Seat 2: Édouard (29573, 0.16€ bounty)
+Seat 3: x.Y-z (2794, 0.11€ bounty)
+Seat 4: me too (17990, 0.16€ bounty)
+Seat 5: Bo (40, 0.16€ bounty)
+Seat 6: me (22735, 0.11€ bounty)
+*** ANTE/BLINDS ***
+Édouard posts ante 40
+x.Y-z posts ante 40
+Alba posts ante 40
+me too posts ante 40
+Bo posts ante 40 and is all-in
+me posts ante 40
+Édouard posts small blind 175
+x.Y-z posts big blind 350
+Dealt to me [Kc Kd]
+*** PRE-FLOP *** 
+me too raises 17600 to 17950 and is all-in
+me calls 17950
+Alba calls 13774 and is all-in
+Édouard folds
+x.Y-z calls 2404 and is all-in
+*** FLOP *** [8s Td 4h]
+*** TURN *** [8s Td 4h][6h]
+*** RIVER *** [8s Td 4h 6h][As]
+*** SHOW DOWN ***
+Alba shows [Ad 3c] (One pair : Aces)
+x.Y-z shows [6d 6s] (Trips of 6)
+me too shows [7s 7d] (One pair : 7)
+Bo shows [2c 9c] (High card : Ace)
+me shows [Kc Kd] (One pair : Kings)
+me collected 8352 from side pot 3
+Alba collected 33060 from side pot 2
+x.Y-z collected 11191 from side pot 1
+x.Y-z collected 240 from main pot
+*** SUMMARY ***
+Total pot 52843 | No rake
+Board: [8s Td 4h 6h As]
+
+
+Winamax Poker - Tournament "Sunday "Big" Déj" buyIn: 0.22€ + 0.03€ level: 12 - HandId: #42-52-1791565100 - Holdem no limit (40/175/350) - 2026/10/09 16:58:20 UTC
+Table: 'Sunday "Big" Déj(123456789)#034' 6-max (real money) Seat #2 is the button
+Seat 1: Alba (33060, 0.16€ bounty)
+Seat 6: me (13137, 0.11€ bounty)
+*** ANTE/BLINDS ***

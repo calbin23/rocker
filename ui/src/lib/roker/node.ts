@@ -107,7 +107,7 @@ async function walk(spot: Spot, path: string[], look: Look): Promise<Place> {
 // ---- Actions ----
 
 /** Small to large, or by the share of the pot if there is only one size. */
-function colors(options: Offer[], pot: number): ActionColor[] {
+function colors(options: Pick<Offer, 'kind' | 'amount'>[], pot: number): ActionColor[] {
   const sized = options.filter((o) => o.kind === 'bet' || o.kind === 'raise');
   return options.map((o) => {
     if (o.kind !== 'bet' && o.kind !== 'raise') return o.kind;
@@ -118,9 +118,9 @@ function colors(options: Offer[], pot: number): ActionColor[] {
 }
 
 /** The total bet on the street that an action leads to; for a call, what it adds. */
-const total = (o: Offer): number => Number(o.label.match(/([\d.]+)bb/)?.[1] ?? 0);
+const total = (o: Pick<Offer, 'label'>): number => Number(o.label.match(/([\d.]+)bb/)?.[1] ?? 0);
 
-function label(o: Offer, stack: number): string {
+function label(o: Pick<Offer, 'kind' | 'label' | 'amount'>, stack: number): string {
   switch (o.kind) {
     case 'fold': return 'Fold';
     case 'check': return 'Check';
@@ -129,6 +129,15 @@ function label(o: Offer, stack: number): string {
     case 'raise': return `Raise ${num(total(o))}`;
     case 'allin': return `All-in ${num(total(o))}`;
   }
+}
+
+/** Actions as the pages show them. `bet`: what the player has put in on this street before. */
+export function actionsOf(options: Pick<Offer, 'kind' | 'label' | 'amount'>[], stack: number, pot: number, bet: number): NodeAction[] {
+  const color = colors(options, pot);
+  return options.map((o, index) => ({
+    index, type: o.kind, label: label(o, stack), color: color[index], added: o.amount,
+    amount: o.kind === 'fold' || o.kind === 'check' ? bet : bet + o.amount,
+  }));
 }
 
 function refs(options: Offer[], stack: number, pot: number): ActionRef[] {
@@ -327,14 +336,11 @@ export async function readNode(spot: Spot, deck: Deck, path: string[], look: Loo
   if (view.kind !== 'decision') return Object.assign(node, { terminal: ending(node, view.kind === 'folded', !!spot.config.game && !!spot.config.preflop.only, pay, mc, playerAt) });
 
   // ---- A decision ----
-  const me = view.seats[actor!], color = colors(view.choices, view.pot);
+  const me = view.seats[actor!];
   node.actor = seats[actor!];
   node.actorPosition = positions[node.actor];
   node.toCall = view.to_call;
-  node.actions = view.choices.map((o, index): NodeAction => ({
-    index, type: o.kind, label: label(o, me.stack), color: color[index], added: o.amount,
-    amount: o.kind === 'fold' || o.kind === 'check' ? me.bet : me.bet + o.amount,
-  }));
+  node.actions = actionsOf(view.choices, me.stack, view.pot, me.bet);
   node.upcoming = upcoming(node, spot, view);
 
   const A = view.choices.length;

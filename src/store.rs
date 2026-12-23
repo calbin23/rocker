@@ -9,6 +9,7 @@ use crate::abstraction::{Assignment, LocalBuckets, restore};
 use crate::betting::{Action, RIVER, STREET_NAMES};
 use crate::config::Config;
 use crate::exact::Schedule;
+use crate::review::Judged;
 use crate::sampled::{CardModel, Grouping};
 use crate::simd::BLOCK;
 use crate::solve::{Gains, Kind, Progress, Solution, Solver, dispatch, read_spot};
@@ -50,6 +51,9 @@ pub struct Header {
     pub result: Option<Progress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gains: Option<Gains>,
+    /// What the decisions of a hand that was played were worth.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judged: Option<Judged>,
     /// When the file was written, in seconds since 1970.
     pub saved: u64,
     pub nodes: u64,
@@ -184,8 +188,9 @@ impl Solution {
             }
         }, s => {
             if resumable {
-                sections.extend(s.tables().map(|(name, bytes)| Section::bytes(name, bytes)));
+                sections.extend(s.tables().into_iter().map(|(name, bytes)| Section::bytes(name, bytes)));
             } else {
+                sections.extend(s.slip_table().map(|(name, bytes)| Section::bytes(name, bytes)));
                 let s = s.strategies();
                 let parts = s.parts();
                 sections.push(Section { name: "strategies".into(), parts, read: Box::new(move |i| s.read(i).into()) });
@@ -202,6 +207,7 @@ impl Solution {
             history: self.history.clone(),
             result: self.result.clone(),
             gains: self.gains.clone(),
+            judged: self.judged.clone(),
             saved: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
             nodes: self.tree.nodes.len() as u64,
             tree: fingerprint(&self.tree),
@@ -285,6 +291,9 @@ impl Solution {
             }
         }, s => {
             if only_strategies {
+                if let Some((name, table)) = s.slip_table_mut() {
+                    archive.copy(name, table)?;
+                }
                 let all = s.strategies();
                 // SAFETY: as above.
                 archive.each_part("strategies", all.parts(), |part, bytes| unsafe { all.write(part, bytes) })?;
@@ -299,6 +308,7 @@ impl Solution {
         solution.history = header.history.clone();
         solution.result = header.result.clone();
         solution.gains = header.gains.clone();
+        solution.judged = header.judged.clone();
         solution.seconds = header.seconds;
         solution.set_stored_steps(header.steps);
         Ok(solution)
@@ -346,6 +356,18 @@ impl Header {
         })
     }
 
+    /// Whether there are strategies to look at, and not just results.
+    pub fn is_complete(&self) -> bool {
+        !self.sections.is_empty()
+    }
+
+    /// Drops everything from a file but what is in the header.
+    pub fn strip(path: &Path) -> Result<(), String> {
+        let mut header = Self::read(path)?;
+        (header.resumable, header.sections) = (false, Vec::new());
+        header.write(path, |_| Ok(()))
+    }
+
     /// Notes in a file what deviating from its strategies is worth.
     pub fn note_gains(path: &Path, gains: Gains) -> Result<(), String> {
         let mut header = Self::read(path)?;
@@ -387,6 +409,9 @@ struct Archive {
 
 impl Archive {
     fn open(path: &Path) -> Result<Archive, String> {
+        if !Header::read(path)?.is_complete() {
+            return Err(format!("{}: only the results were kept of this solve", path.display()));
+        }
         let file = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
         // SAFETY: files are replaced as a whole and never changed in place.
         let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -506,7 +531,7 @@ mod tests {
     }
 
     fn tables(s: &Solution) -> Vec<Vec<u8>> {
-        dispatch!(&s.solver, e => e.tables().map(|t| t.1.to_vec()).into(), s => s.tables().map(|t| t.1.to_vec()).into())
+        dispatch!(&s.solver, e => e.tables().map(|t| t.1.to_vec()).into(), s => s.tables().into_iter().map(|t| t.1.to_vec()).collect())
     }
 
     /// Stopping, storing, loading and going on must lead to exactly the same tables as going on

@@ -32,6 +32,7 @@ export function describeConfig(c: Config): StoredConfig {
   const seated = <T>(xs: T[]): T[] => order.reduce<T[]>((out, seat, i) => ((out[seat] = xs[i]), out), []);
   const extras: string[] = [];
   if (c.rake?.percent) extras.push(`Rake ${num(c.rake.percent)}%${c.rake.cap ? `, at most ${num(c.rake.cap / bb)} bb` : ''}`);
+  if (c.game?.empty?.length) extras.push(`Nobody in the ${c.game.empty.join(' and ')}`);
   if (c.game?.bb_ante) extras.push(`BB ante ${num(c.game.bb_ante / bb, 3)}`);
   if (c.icm) extras.push(`ICM, ${c.icm.payouts.length} prize${c.icm.payouts.length === 1 ? '' : 's'}`);
   if (c.icm?.bounties?.some((x) => x > 0)) extras.push('Bounties');
@@ -57,7 +58,7 @@ export function spotKey(c: Config): string {
   // A spot that starts after the flop does not use the sizes before it.
   // And one that ends before it does not use what comes after.
   const later = c.game && c.preflop.only ? [] : [c.postflop, c.abstraction];
-  return JSON.stringify([c.game, c.spot, c.icm, c.rake, c.game && c.preflop, ...later]);
+  return JSON.stringify([c.game, c.spot, c.icm, c.rake, c.played, c.game && c.preflop, ...later]);
 }
 
 const sizes = (what: string, list: string[]) => (list.length ? `${what} ${list.join(' & ')}` : '');

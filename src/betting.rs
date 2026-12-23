@@ -20,6 +20,34 @@ pub enum Action {
     AllIn(i32),
 }
 
+/// A step of a line that was played, see [`crate::config::PlayedConfig`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Move {
+    Fold,
+    Check,
+    Call,
+    AllIn,
+    /// Bets or raises to a total on this street.
+    To(i32),
+}
+
+impl Move {
+    fn parse(word: &str) -> Option<Move> {
+        let lower = word.to_ascii_lowercase();
+        Some(match lower.as_str() {
+            "f" => Move::Fold,
+            "x" => Move::Check,
+            "c" => Move::Call,
+            "a" => Move::AllIn,
+            _ => {
+                let size: f64 = lower.strip_prefix(['b', 'r'])?.parse().ok()?;
+                let units = size * UNITS_PER_BB;
+                Move::To((units > 0.0 && units < i32::MAX as f64).then(|| units.round() as i32)?)
+            }
+        })
+    }
+}
+
 /// What follows an action.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Outcome {
@@ -59,7 +87,14 @@ pub struct State {
     aggressor: Option<usize>,
     /// Players who put chips in voluntarily.
     voluntary: u16,
+    /// Steps of the played line that led here, or [`OFF`].
+    played: usize,
 }
+
+/// Somebody has left the line that was played, or there is none.
+const OFF: usize = usize::MAX;
+/// Of the usual sizes, those this close to the one that was played (as a ratio) make way for it.
+const ALIKE: f64 = 1.2;
 
 /// The rules of one configured game: starting state plus allowed actions.
 #[derive(Clone, Debug)]
@@ -70,6 +105,10 @@ pub struct Rules {
     pub start_stacks: [i32; MAX_PLAYERS],
     pub first_street: u8,
     pub names: Vec<String>,
+    /// What was played, if the configuration tells.
+    line: Vec<Move>,
+    /// Whose play is judged.
+    pub judged: Option<usize>,
 }
 
 impl Rules {
@@ -93,13 +132,70 @@ impl Rules {
         };
         let mut start_stacks = [0; MAX_PLAYERS];
         for (s, &v) in start_stacks.iter_mut().zip(stacks) {
-            *s = config.to_units(v).max(1);
+            *s = config.to_units(v).max((v > 0.0) as i32);
         }
-        Ok(Rules { config: config.clone(), num_players: stacks.len(), start_stacks, first_street, names })
+        let mut rules =
+            Rules { config: config.clone(), num_players: stacks.len(), start_stacks, first_street, names, line: Vec::new(), judged: None };
+        if let Some(played) = &config.played {
+            rules.learn_line(&played.line)?;
+            if !played.player.is_empty() {
+                let found = rules.names.iter().position(|n| *n == played.player);
+                let unknown = || format!("[played] there is no player '{}' (use {})", played.player, rules.names.join(", "));
+                rules.judged = Some(found.ok_or_else(unknown)?);
+            }
+        }
+        Ok(rules)
+    }
+
+    /// Takes in the line that was played, making sure that it fits.
+    fn learn_line(&mut self, line: &str) -> Result<(), String> {
+        let words: Vec<&str> = line.split([' ', ',', '/']).filter(|w| !w.is_empty()).collect();
+        let read = |w: &&str| Move::parse(w).ok_or_else(|| format!("[played] '{w}' is not an action (try f, x, c, a or r2.5)"));
+        self.line = words.iter().map(read).collect::<Result<_, _>>()?;
+        let (mut state, mut outcome) = self.start();
+        for (i, word) in words.iter().enumerate() {
+            let fail = |what: String| format!("[played] step {} of the line, '{word}': {what}", i + 1);
+            if outcome != Outcome::Decision {
+                return Err(fail("the hand is over before it".into()));
+            }
+            let action = self.resolve(&state, self.line[i]).map_err(|e| fail(format!("{} {e}", self.names[state.to_act])))?;
+            (state, outcome) = self.apply(&state, action);
+        }
+        Ok(())
+    }
+
+    /// The action that a step of the played line is in a situation.
+    fn resolve(&self, s: &State, step: Move) -> Result<Action, String> {
+        let owed = s.current_bet - s.bet[s.to_act];
+        let max_to = self.max_to(s);
+        match step {
+            Move::Fold => Ok(Action::Fold),
+            Move::Check if owed > 0 => Err(format!("cannot check, but has to call {}bb", format_bb(owed))),
+            Move::Check => Ok(Action::Check),
+            Move::Call if owed <= 0 => Err("has nothing to call".into()),
+            Move::Call => Ok(Action::Call),
+            // Nobody can win or lose more than the others have.
+            Move::AllIn if max_to <= s.current_bet => Ok(if owed > 0 { Action::Call } else { Action::Check }),
+            Move::To(to) if to <= s.current_bet => Err(format!("has to bet more than {}bb", format_bb(s.current_bet))),
+            Move::To(to) if to < max_to => Ok(if s.current_bet == 0 { Action::Bet(to) } else { Action::Raise(to) }),
+            Move::AllIn | Move::To(_) => Ok(if max_to > s.current_bet { Action::AllIn(max_to) } else { Action::Call }),
+        }
+    }
+
+    /// The action that a word such as `r2.5` stands for in a situation, see
+    /// [`crate::config::PlayedConfig`].
+    pub fn read(&self, s: &State, word: &str) -> Result<Action, String> {
+        let step = Move::parse(word).ok_or_else(|| format!("'{word}' is not an action (try f, x, c, a or r2.5)"))?;
+        self.resolve(s, step).map_err(|e| format!("{} {e}", self.names[s.to_act]))
+    }
+
+    /// What the player to act really did, as long as everybody has done what was played.
+    pub fn played(&self, s: &State) -> Option<Action> {
+        self.resolve(s, *self.line.get(s.played)?).ok()
     }
 
     /// Players in acting order on a street.
-    fn order(&self, street: u8) -> impl Iterator<Item = usize> + use<> {
+    pub fn order(&self, street: u8) -> impl Iterator<Item = usize> + use<> {
         let n = self.num_players;
         // Preflop seats are listed in acting order. After the flop the blinds act first, except
         // that heads-up the small blind is the button and acts last.
@@ -134,15 +230,20 @@ impl Rules {
             callers: 0,
             aggressor: None,
             voluntary: 0,
+            played: if self.line.is_empty() { OFF } else { 0 },
         };
         if let Some(g) = &self.config.game {
             let blinds = [(n - 2, g.blinds[0]), (n - 1, g.blinds[1])];
-            for p in 0..n {
+            for p in (0..n).filter(|&p| g.empty.contains(&self.names[p])) {
+                s.folded |= 1 << p;
+            }
+            let taken = s.active();
+            for p in s.players(taken) {
                 let ante = self.config.to_units(g.ante).min(s.stack[p]);
                 s.stack[p] -= ante;
                 s.dead += ante;
             }
-            for (p, blind) in blinds {
+            for (p, blind) in blinds.into_iter().filter(|(p, _)| taken >> p & 1 == 1) {
                 s.put_in(p, self.config.to_units(blind));
             }
             let bb_ante = self.config.to_units(g.bb_ante).min(s.stack[n - 1]);
@@ -206,6 +307,7 @@ impl Rules {
     pub fn apply(&self, state: &State, action: Action) -> (State, Outcome) {
         let mut s = state.clone();
         let p = s.to_act;
+        s.played = if self.played(state) == Some(action) { s.played + 1 } else { OFF };
         match action {
             Action::Fold => s.folded |= 1 << p,
             Action::Check => {}
@@ -238,6 +340,44 @@ impl Rules {
     /// Actions of the player to act under the configured abstraction, in ascending order of
     /// aggression. There is always at least one.
     pub fn actions(&self, s: &State) -> Vec<Action> {
+        let actions = self.usual_actions(s);
+        match self.played(s) {
+            Some(played) => self.with_played(s, actions, played),
+            None => actions,
+        }
+    }
+
+    /// Makes room for what was really done. An opponent who used some size is taken to use it for
+    /// all bets here: beside another size, the hands behind it would be a matter of chance. The
+    /// player who is judged has the usual sizes as well, to compare with.
+    fn with_played(&self, s: &State, mut actions: Vec<Action>, played: Action) -> Vec<Action> {
+        let size = |a: &Action| match *a {
+            Action::Bet(to) | Action::Raise(to) => Some(to),
+            _ => None,
+        };
+        if let Some(to) = size(&played) {
+            let added = |to: i32| (to - s.current_bet) as f64;
+            let alike = |other: i32| (added(other) / added(to)).max(added(to) / added(other)) < ALIKE;
+            let judged = self.judged == Some(s.to_act);
+            actions.retain(|a| size(a).is_none_or(|other| judged && !alike(other)));
+        }
+        // However many players are in already, calling is one of the choices. For others who
+        // folded, it makes no difference to what they have.
+        if s.current_bet > s.bet[s.to_act] && (played != Action::Fold || self.judged == Some(s.to_act)) {
+            actions.push(Action::Call);
+        }
+        actions.push(played);
+        actions.sort_unstable_by_key(|a| match *a {
+            Action::Fold => (0, 0),
+            Action::Check | Action::Call => (1, 0),
+            Action::Bet(to) | Action::Raise(to) => (2, to),
+            Action::AllIn(to) => (3, to),
+        });
+        actions.dedup();
+        actions
+    }
+
+    fn usual_actions(&self, s: &State) -> Vec<Action> {
         let p = s.to_act;
         let owed = s.current_bet - s.bet[p];
         let mut actions = Vec::new();
@@ -265,7 +405,7 @@ impl Rules {
         let owed = s.current_bet - s.bet[p];
         let facing_all_in = s.aggressor.is_some_and(|a| s.stack[a] == 0) || owed >= s.stack[p];
         if facing_all_in {
-            return true;
+            return s.callers + 2 <= cfg.max_allin_players;
         }
         if s.num_raises == 0 {
             let is_sb = p == self.num_players - 2;
@@ -305,7 +445,7 @@ impl Rules {
         let p = s.to_act;
         let max_raises =
             multiway.and_then(|m| m.max_raises).or(street.max_raises).unwrap_or(cfg.max_raises);
-        let sizes = if s.num_raises > max_raises {
+        let sizes = if s.num_raises > max_raises || s.active().count_ones() as usize > cfg.max_players {
             return (Sizes::default(), false);
         } else if s.num_raises > 0 {
             multiway.and_then(|m| m.raise.as_ref()).or(street.raise.as_ref()).unwrap_or(&cfg.raise).clone()
@@ -539,6 +679,33 @@ mod tests {
     }
 
     #[test]
+    fn empty_seats_are_out_from_the_start() {
+        let r = rules("[game]\nstacks = [30, 30, 30, 30]\nante = 0.1\nempty = [\"SB\"]\n[preflop]\nlimp = \"all\"");
+        let (s, o) = r.start();
+        assert_eq!((o, s.active(), s.pot(), s.stack[2]), (Outcome::Decision, 0b1011, 1300, 30_000));
+        // The big blind acts right after the button, and first on the flop.
+        let (s, _) = play(&r, &[Action::Call, Action::Fold]);
+        assert_eq!((s.to_act, r.actions(&s)[0]), (3, Action::Check));
+        let (s, _) = r.apply(&s, Action::Check);
+        assert_eq!((s.street, s.to_act), (FLOP, 3));
+        for bad in ["\"BB\"", "\"HJ\"", "\"SB\", \"BTN\", \"CO\""] {
+            assert!(Config::from_toml(&format!("[game]\nstacks = [30, 30, 30, 30]\nempty = [{bad}]")).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn some_are_all_in_before_the_flop() {
+        let spot = |stacks: &str| format!("[spot]\nboard = \"AsKd2c\"\npot = 15\nstacks = {stacks}\nranges = [\"AA\", \"KK\", \"QQ\"]");
+        let r = rules(&spot("[0, 20, 20]"));
+        // The two who still have chips play for them, and the first is there at the showdown.
+        let (s, _) = r.start();
+        assert_eq!((s.to_act, s.active()), (1, 0b111));
+        let (s, o) = play(&r, &[Action::AllIn(20_000), Action::Call]);
+        assert_eq!((o, s.active(), s.pot()), (Outcome::Showdown, 0b111, 55_000));
+        assert!(Config::from_toml(&spot("[0, 0, 20]")).is_err());
+    }
+
+    #[test]
     fn preflop_call_limits() {
         let r = rules("[game]\nstacks = [100, 100, 100, 100]\n[preflop]\nmax_flop_players = 2\nlimp = \"none\"");
         let (s, _) = r.start();
@@ -552,6 +719,88 @@ mod tests {
         assert!(!r.actions(&s).contains(&Action::Call));
         let (s, _) = play(&r, &[Action::Raise(2500), Action::Raise(7500), Action::Fold, Action::Fold]);
         assert!(r.actions(&s).contains(&Action::Call));
+    }
+
+    #[test]
+    fn all_ins_can_be_called_by_a_few_only() {
+        let calls = |more: &str| {
+            let r = rules(&format!("[game]\nstacks = [10, 20, 20, 20]\n[preflop]\nopen = \"allin\"\nmax_flop_players = 2\n{more}"));
+            let (s, _) = play(&r, &[Action::AllIn(10_000), Action::Call]);
+            r.actions(&s).contains(&Action::Call)
+        };
+        // As many as like to, unless there is a limit of its own.
+        assert!(calls("") && calls("max_allin_players = 3") && !calls("max_allin_players = 2"));
+    }
+
+    #[test]
+    fn crowds_check() {
+        let r = rules("[spot]\nboard = \"AsKd2c\"\npot = 10\nstacks = [95, 95, 95]\nranges = [\"AA\", \"KK\", \"QQ\"]\n\
+            [postflop]\nmax_players = 2\n[played]\nline = \"x b4 f\"");
+        let (s, _) = r.start();
+        assert_eq!(r.actions(&s), [Action::Check]);
+        // Somebody bet all the same, which leaves two who can do what they like.
+        let (s, _) = r.apply(&s, Action::Check);
+        assert_eq!(r.actions(&s), [Action::Check, Action::Bet(4000)]);
+        let (s, _) = play(&r, &[Action::Check, Action::Bet(4000), Action::Fold]);
+        assert!(r.actions(&s).len() > 2);
+    }
+
+    /// Plays the line of a hand as far as it goes.
+    fn along(r: &Rules) -> Vec<(usize, Vec<Action>, Action)> {
+        let (mut state, _) = r.start();
+        let mut steps = Vec::new();
+        while let Some(played) = r.played(&state) {
+            steps.push((state.to_act, r.actions(&state), played));
+            state = r.apply(&state, played).0;
+        }
+        steps
+    }
+
+    #[test]
+    fn a_played_line_is_always_possible() {
+        // Limps, calls of too many players and sizes that nobody has in the settings.
+        let r = rules(
+            "[game]\nstacks = [30, 30, 30, 30, 30]\n[preflop]\nopen = \"2bb\"\nmax_flop_players = 2\n[postflop]\nmax_raises = 0\n\
+             [played]\nline = \"c c c r4.75 c c c c / x x b1.5 r9.25 f f f c\"\nplayer = \"BTN\"",
+        );
+        assert_eq!(r.judged, Some(2));
+        // The big blind cannot check after the raise, so this line is wrong.
+        let wrong = "[game]\nstacks = [30, 30, 30]\n[played]\nline = \"r2.5 x\"";
+        let problem = Rules::new(&Config::from_toml(wrong).unwrap()).unwrap_err();
+        assert!(problem.contains("step 2") && problem.contains("SB cannot check"), "{problem}");
+    }
+
+    #[test]
+    fn opponents_play_the_size_they_played() {
+        let line = |player: &str| {
+            let text = "[game]\nstacks = [30, 30, 30, 30]\n[preflop]\nopen = [\"2bb\", \"3.5bb\"]\nallin_below = 40\nlimp = \"none\"\n[played]\nline = \"f r3.2 c f\"";
+            rules(&format!("{text}\nplayer = \"{player}\""))
+        };
+        let [fold, call, all_in] = [Action::Fold, Action::Call, Action::AllIn(30_000)];
+        // The button is an opponent: it has one size, that one. Those who did not fold could call.
+        let steps = along(&line("SB"));
+        assert_eq!(steps[1], (1, vec![fold, call, Action::Raise(3200), all_in], Action::Raise(3200)));
+        assert!(!steps[0].1.contains(&call) && steps[2] == (2, vec![fold, call, Action::Raise(12_800), all_in], call), "{steps:?}");
+        // Judged, it can be compared with others, except for those that are nearly the same.
+        assert_eq!(along(&line("BTN"))[1].1, [fold, call, Action::Raise(2000), Action::Raise(3200), all_in]);
+        // Elsewhere everything is as usual.
+        let r = line("BTN");
+        let (off, _) = play(&r, &[Action::Raise(2000)]);
+        assert!(r.played(&off).is_none() && !r.actions(&off).contains(&Action::Raise(3200)));
+    }
+
+    #[test]
+    fn all_ins_go_as_far_as_the_others_can_call() {
+        let stacks = |line: &str| rules(&format!("[game]\nstacks = [50, 20, 35]\n[played]\nline = \"{line}\""));
+        let last = |line: &str| along(&stacks(line)).last().unwrap().2;
+        assert_eq!((last("a"), last("r49")), (Action::AllIn(35_000), Action::AllIn(35_000)));
+        // Going all-in for less than the bet is a call.
+        assert_eq!(last("r25 a"), Action::Call);
+        // Checked down between the two who still have chips.
+        assert_eq!(along(&stacks("r2.5 a c c / x x / x x / x x")).len(), 10);
+        // Afterwards nobody has anything to decide.
+        let over = Rules::new(&Config::from_toml("[game]\nstacks = [20, 20]\n[played]\nline = \"a c x\"").unwrap());
+        assert!(over.unwrap_err().contains("over before"));
     }
 
     #[test]

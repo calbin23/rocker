@@ -69,6 +69,15 @@ impl Payoffs {
         self.icm.is_none()
     }
 
+    /// What internal chips are worth, in the unit of the payoffs. For prizes, that is roughly what
+    /// winning them adds to a player's equity.
+    pub fn worth(&self, chips: i32) -> f64 {
+        let bb = chips as f64 / UNITS_PER_BB;
+        let Some(icm) = &self.icm else { return bb };
+        let all = self.start[..self.num_players].iter().map(|&s| s as f64 / UNITS_PER_BB).sum::<f64>();
+        icm.baseline[..self.num_players].iter().sum::<f64>() / all * bb
+    }
+
     /// Unit of the payoffs, for display.
     pub fn unit(&self) -> &'static str {
         if self.is_icm() { "prize" } else { "bb" }
@@ -105,6 +114,12 @@ impl Payoffs {
         let mut below = 0;
         let mut left = pot;
         let mut dead = self.dead;
+        if dead > 0 && (0..n).any(|p| active(p) && committed[p] == 0) {
+            // Some were all-in before the first bet that counts here, and play for this alone.
+            self.split(dead as f64 * keep, active, strength, &mut won);
+            left -= dead as f64;
+            dead = 0;
+        }
         loop {
             let level = (0..n).filter(|&p| active(p) && committed[p].min(matched) > below).map(|p| committed[p].min(matched)).min();
             let Some(level) = level else { break };
@@ -218,6 +233,17 @@ mod tests {
         // Folded chips stay in; the unmatched part of the last bet is returned.
         let t = terminal(&[10_000, 4_000, 25_000], 0b010, FLOP);
         check(p.settle(&t, &strengths(&[9, 9, 3])), &[14.0, -4.0, -10.0]);
+    }
+
+    #[test]
+    fn players_who_were_all_in_before_play_for_the_old_pot() {
+        let p = payoffs("[spot]\nboard = \"AsKd2c\"\npot = 15\nstacks = [0, 20, 30]\nranges = [\"AA\", \"KK\", \"QQ\"]");
+        let bet = terminal(&[0, 20_000, 20_000], 0, FLOP);
+        check(p.settle(&bet, &strengths(&[9, 5, 3])), &[15.0, 20.0, -20.0]);
+        check(p.settle(&bet, &strengths(&[1, 5, 5])), &[0.0, 7.5, 7.5]);
+        // The last one folds, or nobody bets.
+        check(p.settle(&terminal(&[0, 8000, 5000], 0b100, FLOP), &strengths(&[3, 9, 0])), &[0.0, 20.0, -5.0]);
+        check(p.settle(&terminal(&[0, 0, 0], 0, RIVER), &strengths(&[7, 2, 3])), &[15.0, 0.0, 0.0]);
     }
 
     #[test]

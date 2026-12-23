@@ -3,16 +3,18 @@
   // player's own: it shows those cards, and everybody else still in the hand gets two card backs.
   import CardBadge from './CardBadge.svelte';
   import { num } from './poker';
-  import type { NodeResponse } from './types';
+  import type { TableTop } from './types';
 
   interface Props {
-    node: NodeResponse;
+    node: TableTop;
     anchor?: number; // seat at the bottom (default: the player to act, else the first one still in)
     cards?: string[] | null; // 0 to 2 hole cards of that seat
+    amount?: (x: number) => string; // writes a stack or a bet
+    unit?: string;
   }
-  let { node, anchor, cards = null }: Props = $props();
+  let { node, anchor, cards = null, amount = num, unit = ' bb' }: Props = $props();
 
-  const n = $derived(node.players.length);
+  const n = $derived(node.places ?? node.players.length);
   const bottom = $derived(anchor ?? node.actor ?? node.players.find((p) => !p.folded)?.seat ?? 0);
   function at(seat: number, rx: number, ry: number) {
     const th = Math.PI / 2 + ((seat - bottom) * 2 * Math.PI) / n;
@@ -24,30 +26,32 @@
 <div class="felt-wrap">
   <div class="felt">
     <div class="center">
-      <div class="pot"><b class="num">{num(node.pot)} bb</b></div>
-      {#if streetPot > 0 && streetPot < node.pot}<div class="muted small num">{num(node.pot - streetPot)} + {num(streetPot)} in bets</div>{/if}
+      <div class="pot"><b class="num">{amount(node.pot)}{unit}</b></div>
+      {#if streetPot > 0 && streetPot < node.pot}<div class="muted small num">{amount(node.pot - streetPot)} + {amount(streetPot)} in bets</div>{/if}
       {#if node.board.length}<div class="board">{#each node.board as c}<CardBadge card={c} size={cards ? 'md' : 'sm'} />{/each}</div>{/if}
     </div>
   </div>
   {#each node.players as p}
     <div class="seat" class:actor={p.isActor} class:folded={p.folded} style={at(p.seat, 43, 40)}>
       <span class="spos">{p.position}</span>
-      <span class="sstk num">{p.allin ? 'all-in' : num(p.stack)}</span>
+      <span class="sstk num">{p.allin ? 'all-in' : amount(p.stack)}</span>
+      {#if p.name}<span class="name" title={p.name}>{p.name}</span>{/if}
+      {#if p.won}<span class="won num">{p.won}</span>{/if}
       {#if cards && p.seat === bottom}
         <span class="hole">
           {#each [0, 1] as i}{#if cards[i]}<CardBadge card={cards[i]} size="lg" />{:else}<span class="unknown">?</span>{/if}{/each}
         </span>
+      {:else if p.cards}
+        <span class="hole open">{#each p.cards as c}<CardBadge card={c} size="sm" />{/each}</span>
       {:else if cards && !p.folded}
         <span class="hole back"><i></i><i></i></span>
       {/if}
     </div>
     {#if p.committed > 0}
-      <div class="bet num" style={at(p.seat, 26, 22)}><span class="chip"></span>{num(p.committed)}</div>
-    {/if}
-    {#if p.seat === node.dealer}
-      <div class="dealer" style={at(p.seat + 0.42, 34, 31)}>D</div>
+      <div class="bet num" style={at(p.seat, 26, 22)}><span class="chip"></span>{amount(p.committed)}</div>
     {/if}
   {/each}
+  <div class="dealer" style={at(node.dealer + 0.42, 34, 31)}>D</div>
 </div>
 
 <style>
@@ -77,12 +81,19 @@
     color: #111; font-size: 10px; font-weight: 800; display: flex; align-items: center; justify-content: center; z-index: 1;
   }
 
+  .name {
+    position: absolute; top: calc(100% + 2px); left: 50%; transform: translateX(-50%); max-width: 104px; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; font-size: 10.5px; color: var(--muted);
+  }
+  .won { position: absolute; bottom: calc(100% + 2px); left: 50%; transform: translateX(-50%); white-space: nowrap; font-weight: 700; color: var(--teal); }
+
   .hole { position: absolute; left: calc(100% + 5px); top: 50%; transform: translateY(-50%); display: flex; gap: 3px; }
   .unknown {
     width: 38px; height: 46px; border: 1px dashed #5a5a66; border-radius: 5px; color: var(--muted); font-size: 16px;
     display: flex; align-items: center; justify-content: center;
   }
   .hole.back { left: auto; right: -13px; top: 7px; transform: none; gap: 0; }
+  .hole.open { left: auto; right: -22px; top: 4px; transform: none; gap: 1px; }
   .back i {
     width: 13px; height: 18px; margin-left: -5px; border-radius: 2px; border: 1px solid #8fa3c8;
     background: repeating-linear-gradient(45deg, #34558f 0 2px, #26406e 2px 4px);

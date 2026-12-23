@@ -4,6 +4,7 @@
 //! growing iteration weights. See [`walk`] for how one traversal covers all hands of a player.
 
 mod deal;
+mod line;
 mod outcomes;
 mod persist;
 mod query;
@@ -20,6 +21,7 @@ use crate::simd::{F8, LANES, TINY, prefetch};
 use crate::table::{Racy, Table};
 use crate::tree::{NodeKind, Tree};
 pub use deal::{CardModel, Grouping};
+use line::{Line, lateness};
 use outcomes::Outcomes;
 pub use persist::Strategies;
 pub use query::{Deviation, Responses, Values};
@@ -202,6 +204,10 @@ pub struct Solver {
     /// Lower limit of regrets, per unit of a deal's weight.
     floor: f32,
     some_terminal: Vec<u32>,
+    /// The hand that was played, if the solve is about one.
+    line: Line,
+    /// Players who are in at the start.
+    seated: u16,
     /// First cell of each decision node. A node's cells are `[runout][group][action]`.
     offsets: Vec<u64>,
     regrets: Table<f32>,
@@ -250,9 +256,13 @@ impl Solver {
             // Two rows for entering a street, three per action to choose one.
             need[i] = 2 * row + (2 * n.num_actions as usize + 1) * row + n.children().map(|c| need[c]).max().unwrap_or(0);
         }
-        let arena_len = need[0];
+        // On a line that was played, a row for every action and one more.
+        let more: usize = tree.line.iter().map(|&(node, _)| tree.nodes[node as usize].num_actions as usize + 1).sum();
+        let arena_len = need[0] + more * len.iter().max().unwrap();
         Ok(Solver {
             some_terminal: outcomes::some_terminal(&tree),
+            line: Line::new(&tree, &payoffs, &cards)?,
+            seated: tree.rules.start().0.active(),
             floor: options.floor * outcomes.largest(),
             regrets: Table::zeroed(total as usize, true)?,
             sums: Table::zeroed(total as usize, true)?,
@@ -316,6 +326,7 @@ impl Solver {
     /// players made on average while learning.
     pub fn run(&mut self, deals: u64, stop: &(dyn Fn() -> bool + Sync)) -> Vec<Estimate> {
         let players = self.cards.num_players;
+        self.line.refresh();
         let current = StrategySource::Current(&self.regrets);
         let task =
             Task { hero: current, others: current, learn: Some(&self.regrets), average: Some(&self.sums), weights: [0.0; 2] };
@@ -327,6 +338,7 @@ impl Solver {
                 // very long solve were added to them, so later ones are thinned out.
                 let every = 1 + d / 100_000_000;
                 walker.task.weights = [weight, if d.is_multiple_of(every) { weight * every as f32 } else { 0.0 }];
+                walker.late = lateness(d);
                 let mut values = [0.0; MAX_PLAYERS];
                 (0..players).for_each(|p| values[p] = walker.traverse(p));
                 moments.add(&values);

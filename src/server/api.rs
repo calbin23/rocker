@@ -1,12 +1,14 @@
 //! What the interface can ask for. All answers are JSON, and errors look like `{"error": "..."}`.
 
 use super::desk::{Desk, Found, Job, Live, Refusal, Task, message};
+use super::hands::{Account, accounts, locate};
 use crate::betting::{MAX_PLAYERS, Rules};
 use crate::cards::*;
 use crate::category::{Draw, Made};
 use crate::config::{Config, EXAMPLES};
 use crate::icm::Icm;
 use crate::range::Range;
+use crate::review::Judged;
 use crate::solve::{Forecast, Gains, Kind, Progress, Solution, compromise, forecast, held_memory};
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -16,6 +18,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -29,6 +32,10 @@ pub fn router(desk: Arc<Desk>) -> Router {
         .route("/api/range", post(range))
         .route("/api/equity", post(equity))
         .route("/api/icm", post(icm))
+        .route("/api/hands", get(hands))
+        .route("/api/hands/session", get(session))
+        .route("/api/hands/reviews", get(reviews).post(review))
+        .route("/api/hands/reviews/strip", post(strip))
         .route("/api/solves", get(list).post(start))
         .route("/api/solves/{name}", get(details).delete(delete))
         .route("/api/solves/{name}/continue", post(go_on))
@@ -168,7 +175,7 @@ impl Entry {
     fn new(found: &Found) -> Entry {
         let header = found.header.as_deref();
         let job = found.job.as_deref().map(JobInfo::new);
-        let config = Self::config(found);
+        let config = found.config();
         let rules = config.and_then(|c| Rules::new(c).ok());
         // What is in memory is newer than the file.
         let live = job.as_ref().map(|j| &j.live).filter(|l| l.steps > 0);
@@ -195,16 +202,13 @@ impl Entry {
             config: config.cloned(),
         }
     }
-
-    fn config(found: &Found) -> Option<&Config> {
-        let stored = found.header.as_ref().map(|h| &h.config);
-        stored.or(found.job.as_ref().map(|j| &j.config)).or(found.failure.as_ref().map(|f| &f.config))
-    }
 }
 
 async fn status(State(desk): Shared) -> Answer {
     compute(move |_| {
-        let jobs: Vec<Value> = desk.jobs().iter().map(|j| json!({ "name": j.name, "job": JobInfo::new(j) })).collect();
+        let jobs: Vec<Value> = (desk.jobs().iter())
+            .map(|j| json!({ "name": j.name, "job": JobInfo::new(j), "played": j.is_about_a_hand() }))
+            .collect();
         Ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
             "threads": std::thread::available_parallelism().map_or(1, |n| n.get()),
@@ -369,10 +373,136 @@ async fn icm(body: Body<IcmBody>) -> Answer {
     .await
 }
 
+fn all(desk: &Desk) -> Result<Vec<Found>, Failure> {
+    desk.list().map_err(|e| Failure(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+/// All solves but those of hands that were played, which have a list of their own.
 async fn list(State(desk): Shared) -> Answer {
+    compute(move |_| Ok(all(&desk)?.iter().filter(|f| !f.is_about_a_hand()).map(Entry::new).collect::<Vec<_>>())).await
+}
+
+/// A solve that judges a hand.
+#[derive(Serialize)]
+struct Review {
+    id: String,
+    name: String,
+    /// The street that it judges. The first solve of a hand is about the time before the flop.
+    street: usize,
+    engine: Option<Kind>,
+    steps: u64,
+    size: u64,
+    /// When it was stored, in seconds since 1970.
+    saved: Option<u64>,
+    /// Whether there is more to see than the results.
+    complete: bool,
+    job: Option<JobInfo>,
+    error: Option<String>,
+    judged: Option<Judged>,
+}
+
+#[derive(Deserialize)]
+struct Since {
+    /// Leaves out what is older, unless somebody works on it or it failed.
+    #[serde(default)]
+    since: u64,
+}
+
+async fn reviews(State(desk): Shared, since: Result<Query<Since>, QueryRejection>) -> Answer {
+    let Query(Since { since }) = since?;
     compute(move |_| {
-        let found = desk.list().map_err(|e| Failure(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        Ok(found.iter().map(Entry::new).collect::<Vec<_>>())
+        let review = |f: &Found| {
+            let config = f.config()?;
+            let header = f.header.as_deref();
+            Some(Review {
+                id: config.played.as_ref()?.id.clone(),
+                name: f.name.clone(),
+                street: config.spot.as_ref().and_then(|s| parse_cards(&s.board).ok()).map_or(0, |b| b.len() - 2),
+                engine: header.map(|h| h.kind),
+                steps: header.map_or(0, |h| h.steps),
+                size: f.size,
+                saved: header.map(|h| h.saved),
+                complete: header.is_some_and(|h| h.is_complete()),
+                job: f.job.as_deref().map(JobInfo::new),
+                error: f.failure.as_ref().map(|x| x.message.clone()).or(f.damage.clone()),
+                judged: header.and_then(|h| h.judged.clone()),
+            })
+        };
+        let recent = |r: &Review| r.job.is_some() || r.error.is_some() || r.saved.is_some_and(|s| s >= since);
+        Ok(all(&desk)?.iter().filter(|f| f.is_about_a_hand()).filter_map(review).filter(recent).collect::<Vec<_>>())
+    })
+    .await
+}
+
+/// Frees the space that solves of hands take, and keeps what they say about the decisions.
+async fn strip(State(desk): Shared) -> Answer {
+    compute(move |_| {
+        let found = all(&desk)?;
+        let full = |f: &&Found| f.is_about_a_hand() && f.job.is_none() && f.header.as_ref().is_some_and(|h| h.is_complete());
+        for f in found.iter().filter(full) {
+            desk.strip(&f.name)?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct Files {
+    /// Where the hands are; by default those of whoever has played last.
+    #[serde(default)]
+    folder: String,
+    #[serde(default)]
+    file: String,
+}
+
+/// The folder with the hands, if there is any.
+fn folder_of(given: &str, accounts: &[Account]) -> Result<Option<PathBuf>, String> {
+    match given.trim() {
+        "" => Ok(accounts.first().map(|a| a.folder.clone())),
+        given => locate(given).map(Some),
+    }
+}
+
+/// What was played, session by session.
+async fn hands(State(desk): Shared, at: Result<Query<Files>, QueryRejection>) -> Answer {
+    let Query(Files { folder, .. }) = at?;
+    compute(move |_| {
+        let accounts = accounts();
+        let folder = folder_of(&folder, &accounts)?;
+        let sessions = folder.as_ref().map(|f| desk.hands.sessions(f)).transpose()?;
+        Ok(json!({ "accounts": accounts, "folder": folder, "sessions": sessions.unwrap_or_default() }))
+    })
+    .await
+}
+
+/// The hands of a session in full.
+async fn session(State(desk): Shared, at: Result<Query<Files>, QueryRejection>) -> Answer {
+    let Query(Files { folder, file }) = at?;
+    compute(move |_| {
+        let folder = folder_of(&folder, &accounts())?.ok_or("there is no folder with hands".to_string())?;
+        Ok(desk.hands.details(&folder, &file)?)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct ReviewBody {
+    #[serde(flatten)]
+    at: Files,
+    ids: Vec<String>,
+    /// For each solve.
+    seconds: f64,
+    #[serde(default)]
+    again: bool,
+}
+
+async fn review(State(desk): Shared, body: Body<ReviewBody>) -> Answer {
+    let Json(ReviewBody { at, ids, seconds, again }) = body?;
+    positive("the time", Some(seconds))?;
+    compute(move |_| {
+        let folder = folder_of(&at.folder, &accounts())?.ok_or("there is no folder with hands".to_string())?;
+        Ok(desk.review(&folder, &at.file, &ids, seconds, again)?)
     })
     .await
 }
@@ -417,7 +547,7 @@ struct StartBody {
 
 async fn start(State(desk): Shared, body: Body<StartBody>) -> Answer {
     let Json(StartBody { name, config, compact }) = body?;
-    compute(move |_| Ok(desk.start(&name, read_config(config)?, compact)?)).await
+    compute(move |_| Ok(desk.start(&name, read_config(config)?, compact, Vec::new())?)).await
 }
 
 async fn delete(State(desk): Shared, Path(name): Path<String>) -> Answer {

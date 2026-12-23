@@ -48,14 +48,35 @@ impl Solver {
         let combos: Vec<u16> = (0..NUM_COMBOS as u16).collect();
         for step in self.tree.path(node).windows(2) {
             let from = &self.tree.nodes[step[0]];
-            let mut strategy = vec![0.0; from.num_actions as usize * NUM_COMBOS];
+            let n = from.num_actions as usize;
+            let mut strategy = vec![0.0; n * NUM_COMBOS];
             let known = if from.street == PREFLOP { 0 } else { from.street as usize + 2 };
             self.strategy(step[0], &board[..known], &combos, &mut strategy);
             let taken = step[1] - from.first_child as usize;
-            let player = &mut reach[from.player as usize];
-            player.iter_mut().zip(&strategy[taken * NUM_COMBOS..]).for_each(|(r, s)| *r *= s);
+            let slip = self.slips(step[0], &board[..known]);
+            let mut row = [0.0; MAX_ACTIONS];
+            for (c, r) in reach[from.player as usize].iter_mut().enumerate().filter(|(_, r)| **r > 0.0) {
+                (0..n).for_each(|a| row[a] = strategy[a * NUM_COMBOS + c]);
+                slip(c, &mut row[..n]);
+                *r *= row[taken];
+            }
         }
         reach
+    }
+
+    /// Turns the strategy of a combo at a node into what it really does. The two only differ on a
+    /// line that was played, see [`line`].
+    pub(super) fn slips(&self, node: usize, board: &[Card]) -> impl Fn(usize, &mut [f32]) + '_ {
+        let k = self.line.from(node);
+        let grouping = &self.cards.groupings[self.tree.nodes[node].street as usize];
+        let on_line = (k < self.line.len()).then(|| (grouping.on(board), grouping.slice(board) * grouping.len()));
+        move |combo, sigma| {
+            if let Some((lookup, first)) = &on_line
+                && lookup.get(combo) != BLOCKED
+            {
+                self.line.mix(k, first + lookup.get(combo) as usize, sigma);
+            }
+        }
     }
 
     /// Estimates what every hand of a player who is still in expects at a node, by dealing the

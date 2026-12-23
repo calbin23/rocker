@@ -8,6 +8,7 @@ A GTO solver for no-limit hold'em, written in Rust.
 - **Different stacks** for every player, antes, big blind antes, side pots, rake
 - **ICM** with any prizes and field size, and knockout bounties
 - **Stored solves** that can be looked at, resumed after an interruption, or refined spot by spot
+- **Your own hands**: replays what you have played on Winamax and tells what every decision was worth
 - Two engines: one solves heads-up spots **exactly**, the other handles everything else by sampling
 - **Command line and graphical interface**, which runs in the browser and shows strategies on a grid
 
@@ -61,6 +62,8 @@ roker serve                        # then open http://localhost:8118
   that is exact. With more it is solved by sampling, for 5 minutes.
 - **Quiz** picks a spot of a solve and a hand, and says how good your choice was.
 - **My hand** takes a table, your cards and what everybody did, and says what to do next, and why.
+- **Review** replays the hands that you have played on Winamax and judges your decisions. See
+  [reviewing hands](#reviewing-hands).
 - **Tools** calculates the equity of ranges and the value of stacks in prize money.
 - Underlined words are explained when you point at them, and in the glossary.
 
@@ -73,6 +76,29 @@ half a second after its strategy is there.
 Solves are stored in the folder `solves`, unless `roker serve FOLDER` names another one, and are the
 same files that the command line uses. Only programs on the same computer can connect. Ctrl-C stops
 the server and stores the solve that is running.
+
+### Reviewing hands
+
+The Winamax client writes every hand into a text file. *Review* finds these by itself on Windows, also
+from within WSL; *Other folder* takes any other place. Hold'em hands are listed by tournament, other
+games are left out. The arrow keys go through a hand and from one to the next, and hands that you play
+meanwhile show up when you come back to the page.
+
+**Judge this hand** solves that very hand: with the stacks, blinds and antes of the table, the bet
+sizes that were used, and the cards that came. First comes the hand from the start, for the decisions
+before the flop. Then every later street is solved again on its real board, with the ranges that were
+found so far. That takes 20 seconds to two minutes, and a tournament can be judged in one go. *Mistakes* lists the
+most expensive decisions of all hands that were judged. A hand takes about 10 MB in the folder with the
+solves, up to 40 with many players, and can be opened in *Study*. *Free the space* keeps the results and
+drops the rest.
+
+What to keep in mind:
+
+- People do what no solver does, for example go all-in with 40 big blinds. Then the solver takes them to
+  hold the hands that lose the least by it, see [how it works](#how-it-works).
+- Decisions that are nearly as good as the best one, within 4% of the pot, count as good. Two solves of a
+  few seconds differ by about as much.
+- It counts chips. Prizes, bounties and rake are left out, so close to the money it is right to fold more.
 
 ## Commands
 
@@ -117,6 +143,7 @@ stacks = [100, 100, 60, 100, 100, 100]  # in the order of acting preflop; blinds
 blinds = [0.5, 1]
 ante = 0                                # from everybody
 bb_ante = 0                             # from the big blind for everybody
+empty = ["SB"]                          # seats that nobody has; can be left out
 
 # or
 
@@ -137,8 +164,9 @@ the pot on every street until all-in (`geo`), and `allin`.
 
 | Section | Keys (default) |
 | --- | --- |
-| `[preflop]` | `only` (false: with `true` the hand ends with the betting before the flop, and hands are compared as if everybody checked to the river), `limp` (`"sb"`; or `"none"`, `"all"`), `open` (`2.5bb+1bb`), `open_by_position` (e.g. `{ SB = ["3bb"] }`), `3bet` (`3x+1x`), `3bet_oop` (`4x+1x`), `4bet` (`2.3x`), `4bet_oop`, `5bet` (`allin`), `max_flop_players` (3), `cold_call_raises` (1: players with no money in may call up to this many raises), `allin_below` (20: always offer all-in up to this stack), `allin_threshold` (0.5: raises of more than this share of the stack become all-in) |
-| `[postflop]` | `bet` (`50%`), `raise` (`60%`), `donk` (same as `bet`; `[]` for none), `max_raises` (2 per street), `allin_spr` (1.5: always offer all-in up to this stack-to-pot ratio), `allin_threshold` (0.67). Subsections `flop`, `turn`, `river` and `multiway` can override the first four. |
+| `[preflop]` | `only` (false: with `true` the hand ends with the betting before the flop, and hands are compared as if everybody checked to the river), `limp` (`"sb"`; or `"none"`, `"all"`), `open` (`2.5bb+1bb`), `open_by_position` (e.g. `{ SB = ["3bb"] }`), `3bet` (`3x+1x`), `3bet_oop` (`4x+1x`), `4bet` (`2.3x`), `4bet_oop`, `5bet` (`allin`), `max_flop_players` (3), `max_allin_players` (9: the same for calls of an all-in), `cold_call_raises` (1: players with no money in may call up to this many raises), `allin_below` (20: always offer all-in up to this stack), `allin_threshold` (0.5: raises of more than this share of the stack become all-in) |
+| `[postflop]` | `bet` (`50%`), `raise` (`60%`), `donk` (same as `bet`; `[]` for none), `max_raises` (2 per street), `allin_spr` (1.5: always offer all-in up to this stack-to-pot ratio), `allin_threshold` (0.67), `max_players` (9: with more players in the pot, everybody checks). Subsections `flop`, `turn`, `river` and `multiway` can override the first four. |
+| `[played]` | A hand that was played: `line` with everything that was done, as for `roker view` but with total bets in big blinds only (`f r2.5 c f`), `board`, and the `player` who is judged with their `hand`. The tree has every step of the line, and the solve ends with what the decisions of that player were worth. |
 | `[icm]` | `payouts`, `others` (stacks at other tables), `field` (`[[100, 25]]` for 100 more players with 25 each), `bounties` (paid at once for knocking out each player) |
 | `[rake]` | `percent`, `cap` (none), `no_flop_no_drop` (true) |
 | `[abstraction]` | Hand groups on `flop`, `turn` and `river` for the sampling engine (1024, 512 and 256 preflop; 512 made for the board in a spot, where 0 keeps all hands apart) |
@@ -204,6 +232,19 @@ go.
 With more than two players this method is not guaranteed to reach an equilibrium, although the
 strategies are strong in practice. `roker verify` measures what each player could still gain.
 
+**Hands that were played** contain steps that nobody takes in equilibrium. A plain solve has no hands
+behind them and never visits what comes next, so it has no answer to them. With `[played]`, two things
+are different along the line:
+
+- Everybody slips there now and then: a hand takes the step that was played by mistake, and the less
+  that costs, the more often it does (a quantal response). So behind an all-in of 40 big blinds are AK
+  and middle pairs, and not just any two cards. The player who is judged slips into all other actions as
+  well, because what a mistake costs depends on how the others answer to it.
+- The deals follow the line more often than the strategies would, and count for so much less (importance
+  sampling, as in online outcome sampling).
+
+Off the line, sizes and callers are few, which keeps the tree small.
+
 **ICM** prize equities follow the Malmuth-Harville model and are computed, not sampled, for fields
 of thousands of players as well.
 
@@ -256,25 +297,27 @@ The library behind the command line starts in [src/solve.rs](src/solve.rs) (set 
 [src/server](src/server): [desk.rs](src/server/desk.rs) runs the solves and
 [api.rs](src/server/api.rs) answers the interface, which is written in Svelte and TypeScript and lives
 in [ui](ui). Its pages were made for another solver:
-[ui/src/lib/roker](ui/src/lib/roker) translates between them and roker.
+[ui/src/lib/roker](ui/src/lib/roker) translates between them and roker. Hands come from
+[src/winamax.rs](src/winamax.rs), which reads the files, and [src/history.rs](src/history.rs), which
+turns a hand into something to solve.
 
 ## Ideas
 
-None of this exists yet. The first four are planned in this order; the rest is open.
+None of this exists yet. The first three are planned in this order; the rest is open.
 
 1. **Trainer**: play hands against a stored solve and see after each decision how much value it lost.
 2. **Blockers and dice**: which of the opponent's calls and folds a hand makes less likely, and a
    random number to play mixed strategies with.
 3. **Node locking**: fix what a player does at some point and solve again, to find the best answer to
    a known tendency.
-4. **Hand history review**: read hands that were played, for example in the open
-   [PHH](https://phh.readthedocs.io/) format, find them in a solve and score every decision.
 
 **Studying**
 
 - Compare two solves side by side, with the differences highlighted
 - Solve a spot exactly on a weighted set of flops and average the results
 - Notes and bookmarks for interesting spots
+- Review hands of other poker rooms, for example in the open [PHH](https://phh.readthedocs.io/) format, and
+  count prizes and bounties in them
 - Export grids as images and strategies as CSV
 
 **Solving**
@@ -300,6 +343,7 @@ None of this exists yet. The first four are planned in this order; the rest is o
 - Brown and Sandholm, [Superhuman AI for multiplayer poker](https://noambrown.github.io/papers/19-Science-Superhuman_Supp.pdf) (supplement)
 - Johanson et al., [Accelerating best response calculation in large extensive games](https://www.ijcai.org/Proceedings/11/Papers/054.pdf)
 - Johanson et al., [Efficient Nash equilibrium approximation through Monte Carlo counterfactual regret minimization](https://poker.cs.ualberta.ca/publications/AAMAS12-pcs.pdf)
+- Lisý, Lanctot and Bowling, [Online Monte Carlo counterfactual regret minimization for search in imperfect information games](https://core.ac.uk/download/357393562.pdf)
 - Johanson et al., [Evaluating state-space abstractions in extensive-form games](https://poker.cs.ualberta.ca/publications/AAMAS13-abstraction.pdf)
 - Ganzfried and Sandholm, [Potential-aware imperfect-recall abstraction with earth mover's distance](https://ojs.aaai.org/index.php/AAAI/article/view/8816)
 - Inariba, [DE-ICM](https://arxiv.org/abs/2610.06028)

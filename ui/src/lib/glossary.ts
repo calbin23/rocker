@@ -218,6 +218,14 @@ export const TERMS = define({
     more: 'The solve settings show it under the progress bar, in % of the pot, or in bb per 100 hands (bb/100) before the flop. More iterations bring it down. Below about 0.5% of the pot, what is left hardly matters for study. “Stop when exploitable for” in the settings ends a solve once it is that good. Exact solves know this number. Those that deal random hands, such as all those from preflop on or with three or more players, have to look for it: each player in turn tries to find better play while the others go on as in the solve. That does not find everything, so read it as “at least”: in tests, the exploitability was 1.2 to 2 times as high, more so with more players. So ask for about half of what you need. Without a target, the button Check accuracy looks once.',
     see: ['gto', 'iterations'],
   },
+  judging: {
+    group: 'solver',
+    name: 'Judging a hand',
+    full: 'The Review page',
+    short: 'The solver plays the very hand you played, with the same stacks, bets and cards, and compares what you did with what earns most on average.',
+    more: 'It solves the hand from the start for the decisions before the flop. Then it solves each later street again on the cards that came, with the hands that everybody can have by then. People also do what no solver does, such as going all-in with 40 bb or limping behind three others. Then it takes them to hold the hands that lose the least by it: pairs, big aces and suited hands rather than 72. That is a fair guess, but if you know better what somebody has, trust that. Small differences count as equal, because a solve of a few seconds is only so precise. It counts chips, so near the money, folding is often better than it says.',
+    see: ['evLoss', 'mixed', 'gto'],
+  },
   iterations: {
     group: 'solver',
     name: 'Iterations',

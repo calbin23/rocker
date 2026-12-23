@@ -4,6 +4,7 @@
   import Glossary from './lib/Glossary.svelte';
   import type HandPage from './lib/HandPage.svelte';
   import type QuizPage from './lib/QuizPage.svelte';
+  import type ReviewPage from './lib/ReviewPage.svelte';
   import type { SettingsTab } from './lib/SolveDialog.svelte';
   import StudyPage from './lib/StudyPage.svelte';
   import TermTip from './lib/TermTip.svelte';
@@ -12,25 +13,28 @@
   import { api } from './lib/api';
   import { refresh, setFast, solver } from './lib/solver.svelte';
 
-  // The address says which page is open: #/quiz, #/hand, #/tools, #/tools/icm, or a spot of Study (#0,1,Kh).
-  const PAGES = { study: 'Study', quiz: 'Quiz', hand: 'My hand', tools: 'Tools' };
+  // The address says which page is open: #/quiz, #/hand, #/review and maybe the number of a hand, #/tools, #/tools/icm,
+  // or a spot of Study (#0,1,Kh).
+  const PAGES = { study: 'Study', quiz: 'Quiz', hand: 'My hand', review: 'Review', tools: 'Tools' };
   type Page = keyof typeof PAGES;
-  const pageAt = (hash: string): Page => (['quiz', 'hand', 'tools'] as const).find((p) => hash.startsWith('#/' + p)) ?? 'study';
+  const pageAt = (hash: string): Page => (['quiz', 'hand', 'review', 'tools'] as const).find((p) => hash.startsWith('#/' + p)) ?? 'study';
   const toolAt = (hash: string) => (hash === '#/tools/icm' ? 'icm' : 'equity');
   const spotAt = (hash: string) => (pageAt(hash) === 'study' ? hash.slice(1).split(',').filter(Boolean) : []);
 
   let page = $state(pageAt(location.hash));
   let spot = $state(spotAt(location.hash)); // where Study is
   let tool = $state<'equity' | 'icm'>(toolAt(location.hash));
-  const links = $derived({ study: '#' + spot.join(','), quiz: '#/quiz', hand: '#/hand', tools: tool === 'icm' ? '#/tools/icm' : '#/tools' });
+  const links = $derived({ study: '#' + spot.join(','), quiz: '#/quiz', hand: '#/hand', review: '#/review', tools: tool === 'icm' ? '#/tools/icm' : '#/tools' });
 
   // Study is what the interface starts with. The rest is loaded when it is opened for the first time, and then
   // stays in place, so that each page is as it was when it opens again.
-  let opened = $state({ study: true, quiz: false, hand: false, tools: false, settings: false });
+  let opened = $state({ study: true, quiz: false, hand: false, review: false, tools: false, settings: false });
   opened[pageAt(location.hash)] = true;
   let study = $state<StudyPage>();
   let quiz = $state<QuizPage>();
   let hand = $state<HandPage>();
+  let review = $state<ReviewPage>();
+  const played = location.hash.match(/^#\/review\/(.+)/)?.[1] ?? ''; // the hand that the page was opened with
   let tools = $state<ToolsPage>();
 
   function onHash() {
@@ -44,6 +48,13 @@
     history.pushState(null, '', '#');
     page = 'study';
     study!.show(solve, path, cls);
+  }
+
+  /** The solve of a hand that was judged. Nobody has worked with it here so far, so Study has to get to know it. */
+  async function studyHand(solve: string, path: string[], cls: number | null) {
+    openStudy(solve, path, cls);
+    await api.libraryLoad(solve);
+    await refresh();
   }
 
   // ---- Settings popup ----
@@ -81,7 +92,7 @@
       return;
     }
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
-    ({ study, quiz, hand, tools })[page]?.onKey(e);
+    ({ study, quiz, hand, review, tools })[page]?.onKey(e);
   }
 
   onMount(() => {
@@ -140,6 +151,13 @@
         {#if opened.hand}
           {#await import('./lib/HandPage.svelte') then { default: Hand }}
             <Hand bind:this={hand} active={page === 'hand'} onStudy={openStudy} />
+          {:catch}{@render lost()}{/await}
+        {/if}
+      </div>
+      <div class="page" class:open={page === 'review'}>
+        {#if opened.review}
+          {#await import('./lib/ReviewPage.svelte') then { default: Review }}
+            <Review bind:this={review} active={page === 'review'} open={played} onStudy={studyHand} />
           {:catch}{@render lost()}{/await}
         {/if}
       </div>

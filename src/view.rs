@@ -361,6 +361,11 @@ impl Solution {
         (0..NUM_COMBOS).map(|c| if COMBO_MASKS[c] & dead == 0 { range.weights[c] } else { 0.0 }).collect()
     }
 
+    /// How many hands a player starts with.
+    pub(crate) fn starting_combos(&self, player: usize) -> f64 {
+        self.starting_reach(player).iter().map(|&w| w as f64).sum::<f64>().max(f64::MIN_POSITIVE)
+    }
+
     /// Without an effort only the reach and the strategy.
     fn numbers(&self, node: usize, board: &[Card], active: &[usize], effort: Option<Effort>) -> Result<Numbers, String> {
         let at = &self.tree.nodes[node];
@@ -645,6 +650,7 @@ impl Solution {
             }
             let mut range = Range::empty();
             range.weights.iter_mut().zip(&numbers.reach[p]).for_each(|(w, &r)| *w = r / top);
+            self.keep_held(p, &mut range.weights);
             Ok(range.to_string())
         });
         config.spot = Some(SpotConfig {
@@ -729,7 +735,12 @@ impl Solution {
         let only = if config.preflop.only { ", preflop only" } else { "" };
         match (&config.game, &config.spot) {
             (Some(g), _) if g.stacks.len() == 2 => format!("Heads-up, {}{only}{extra}", list(&g.stacks, g.blinds[1])),
-            (Some(g), _) => format!("{} players, {}{only}{extra}", g.stacks.len(), list(&g.stacks, g.blinds[1])),
+            (Some(g), _) => {
+                let names = crate::config::position_names(g.stacks.len());
+                let taken = g.stacks.iter().zip(names).filter(|(_, n)| !g.empty.iter().any(|e| e == n));
+                let stacks: Vec<f64> = taken.map(|(s, _)| *s).collect();
+                format!("{} players, {}{only}{extra}", stacks.len(), list(&stacks, g.blinds[1]))
+            }
             (_, Some(s)) => {
                 let players = if s.names.is_empty() { format!("{} players", s.stacks.len()) } else { s.names.join(" vs ") };
                 let pot = format_bb((s.pot / s.big_blind * UNITS_PER_BB).round() as i32);

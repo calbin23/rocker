@@ -1,6 +1,7 @@
 //! The solves in a folder, and the work on them: one thread carries out one job after the other,
 //! while anybody may look at any solve, including the one that is running.
 
+use super::hands::Hands;
 use crate::accuracy::Checker;
 use crate::config::Config;
 use crate::solve::{Kind, Limits, Progress, Solution, Solver};
@@ -29,12 +30,21 @@ const PATIENCE: Duration = Duration::from_secs(12);
 pub enum Task {
     /// Start a new solve. With `compact` only its strategies are kept once it has finished; if
     /// it is stopped before, everything is, so that it can go on.
-    New { compact: bool },
+    New { compact: bool, then: Vec<Next> },
     /// Go on with a stored one, for some more seconds, until it reaches a target or until it has
     /// done a number of steps in all.
     Continue { seconds: Option<f64>, target: Option<f64>, steps: Option<u64> },
     /// Find out what the players could gain by deviating.
     Test { seconds: f64 },
+}
+
+/// What to do after a solve about a hand that was played: solve the next street, on the board
+/// that came and with the ranges that were found.
+#[derive(Clone, Debug)]
+pub struct Next {
+    pub name: String,
+    /// Everything but the spot itself.
+    pub settings: Config,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -114,6 +124,10 @@ impl Job {
         self.stops() > 0
     }
 
+    pub fn is_about_a_hand(&self) -> bool {
+        is_about_a_hand(&self.config)
+    }
+
     fn enter(&self, phase: Phase) {
         let mut live = lock(&self.live);
         (live.phase, live.rate) = (phase, 0.0);
@@ -151,13 +165,13 @@ impl Job {
 
 /// Tells whether a file is still the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Stamp {
+pub struct Stamp {
     modified: SystemTime,
     len: u64,
 }
 
 impl Stamp {
-    fn of(path: &Path) -> Option<Stamp> {
+    pub fn of(path: &Path) -> Option<Stamp> {
         let meta = std::fs::metadata(path).ok()?;
         Some(Stamp { modified: meta.modified().ok()?, len: meta.len() })
     }
@@ -219,6 +233,8 @@ pub struct Desk {
     /// Held while a solve is read from disk, so that nobody else reads it as well.
     loading: Mutex<()>,
     log: Box<dyn Fn(&str) + Send + Sync>,
+    /// Files with hands that were played.
+    pub hands: Hands,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -232,7 +248,15 @@ pub enum Refusal {
     Invalid(String),
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+impl Refusal {
+    pub fn text(self) -> String {
+        match self {
+            Refusal::Unknown(m) | Refusal::Conflict(m) | Refusal::Invalid(m) => m,
+        }
+    }
+}
+
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // What the mutexes guard is changed in one go, so it is sound even after a panic.
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -248,6 +272,22 @@ pub struct Found {
     pub damage: Option<String>,
 }
 
+/// Whether a solve judges a hand from a list of those that were played.
+fn is_about_a_hand(config: &Config) -> bool {
+    config.played.as_ref().is_some_and(|p| !p.id.is_empty())
+}
+
+impl Found {
+    pub fn is_about_a_hand(&self) -> bool {
+        self.config().is_some_and(is_about_a_hand)
+    }
+
+    pub fn config(&self) -> Option<&Config> {
+        let stored = self.header.as_ref().map(|h| &h.config);
+        stored.or(self.job.as_ref().map(|j| &j.config)).or(self.failure.as_ref().map(|f| &f.config))
+    }
+}
+
 impl Desk {
     pub fn new(folder: &Path, log: impl Fn(&str) + Send + Sync + 'static) -> Result<Arc<Desk>, String> {
         std::fs::create_dir_all(folder).map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
@@ -258,6 +298,7 @@ impl Desk {
             wake: Condvar::new(),
             loading: Mutex::new(()),
             log: Box::new(log),
+            hands: Hands::default(),
             worker: Mutex::new(None),
         });
         let worker = desk.clone();
@@ -352,13 +393,40 @@ impl Desk {
         Ok(())
     }
 
-    /// Starts a new solve, or puts it at the end of the queue.
-    pub fn start(&self, name: &str, config: Config, compact: bool) -> Result<(), Refusal> {
+    /// Starts a new solve, or puts it at the end of the queue. The streets of a hand that come
+    /// after it are solved before everything else that waits.
+    pub fn start(&self, name: &str, config: Config, compact: bool, then: Vec<Next>) -> Result<(), Refusal> {
         config.validate().map_err(Refusal::Invalid)?;
-        if self.path(name)?.exists() {
-            return Err(Refusal::Conflict(format!("there is a solve called '{name}' already")));
+        for name in std::iter::once(name).chain(then.iter().map(|n| &n.name[..])) {
+            if self.path(name)?.exists() {
+                return Err(Refusal::Conflict(format!("there is a solve called '{name}' already")));
+            }
         }
-        self.enqueue(Job::new(name, config, Task::New { compact }))
+        if !then.is_empty() && config.played.is_none() {
+            return Err(Refusal::Invalid("only a hand that was played can go on by itself".into()));
+        }
+        self.enqueue(Job::new(name, config, Task::New { compact, then }))
+    }
+
+    /// Keeps only the results of a stored solve, which can no longer be looked at then.
+    pub fn strip(&self, name: &str) -> Result<(), Refusal> {
+        let path = self.path(name)?;
+        self.idle(name)?;
+        lock(&self.state).open.retain(|o| o.name != name);
+        Header::strip(&path).map_err(Refusal::Conflict)
+    }
+
+    /// Goes on with the next street of a hand that was played, right after the current job.
+    fn go_on_with(&self, solution: &Solution, next: &Next, then: &[Next]) -> Result<(), String> {
+        let Some(config) = solution.next_street(&next.settings)? else { return Ok(()) };
+        let mut state = lock(&self.state);
+        if state.closing || state.queue.iter().any(|j| j.name == next.name) {
+            return Ok(());
+        }
+        state.failures.remove(&next.name);
+        let at = state.queue.len().min(1);
+        state.queue.insert(at, Job::new(&next.name, config, Task::New { compact: true, then: then.to_vec() }));
+        Ok(())
     }
 
     /// Goes on with a stored solve or tests it.
@@ -534,11 +602,8 @@ impl Desk {
 
     fn carry_out(&self, job: &Job) -> Result<(), String> {
         let say = |text: &str| (self.log)(&format!("{}: {text}", job.name));
-        let refused = |r: Refusal| match r {
-            Refusal::Unknown(m) | Refusal::Conflict(m) | Refusal::Invalid(m) => m,
-        };
         job.enter(Phase::Preparing);
-        let path = self.path(&job.name).map_err(refused)?;
+        let path = self.path(&job.name).map_err(Refusal::text)?;
         let forgotten = self.make_room(0);
         // Its engine is chosen by the memory that is free, so all of it should be.
         let start = Instant::now();
@@ -554,7 +619,7 @@ impl Desk {
                 }
                 self.shelve(&job.name, solution, None)
             }
-            _ => self.open_trusting(&job.name, false).map_err(refused)?,
+            _ => self.open_trusting(&job.name, false).map_err(Refusal::text)?,
         };
         if let Task::Test { seconds } = job.task {
             job.update(&*open.read()?);
@@ -624,17 +689,29 @@ impl Desk {
             }
         };
         drop(checker);
+        if finish.is_none() && job.is_about_a_hand() {
+            // Half a judgement is none, and nobody goes on with it.
+            say("stopped");
+            lock(&self.state).open.retain(|o| o.name != job.name);
+            return Ok(());
+        }
         job.enter(Phase::Saving);
         if open.read()?.steps() == 0 {
             say("stopped before it began");
             lock(&self.state).open.retain(|o| o.name != job.name);
             return Ok(());
         }
-        open.write()?.check();
+        {
+            let mut solution = open.write()?;
+            solution.check();
+            if let Err(problem) = solution.judge(&|| job.stops() > 1) {
+                say(&format!("the hand cannot be judged: {problem}"));
+            }
+        }
         let solution = open.read()?;
         job.update(&solution);
         // A full disk should not cost the whole solve.
-        let compact = finish.is_some() && matches!(job.task, Task::New { compact: true });
+        let compact = finish.is_some() && matches!(job.task, Task::New { compact: true, .. });
         let stops = job.stops();
         while let Err(problem) = solution.save(&path, compact) {
             if job.stops() > stops || lock(&self.state).closing {
@@ -652,6 +729,12 @@ impl Desk {
             false => *lock(&open.stamp) = Stamp::of(&path),
         }
         say(&format!("stored in {} ({})", path.display(), crate::solve::gib(std::fs::metadata(&path).map_or(0, |m| m.len()))));
+        if let (Some(_), Task::New { then, .. }) = (finish, &job.task)
+            && let Some((next, then)) = then.split_first()
+            && let Err(problem) = self.go_on_with(&solution, next, then)
+        {
+            lock(&self.state).failures.insert(next.name.clone(), Failure { config: next.settings.clone(), message: problem });
+        }
         Ok(())
     }
 
@@ -730,10 +813,10 @@ mod tests {
         let folder = Folder::new("queue");
         let desk = folder.desk();
         // This one goes on until it is stopped.
-        desk.start("turn", config(&format!("{TURN}[solve]\ntarget = 0\nmax_iterations = 4000000000\nthreads = 2\n")), false).unwrap();
-        desk.start("short stacks", config(PUSH_FOLD), true).unwrap();
-        desk.start("never", config(PUSH_FOLD), false).unwrap();
-        assert!(conflict(desk.start("turn", config(TURN), false)));
+        desk.start("turn", config(&format!("{TURN}[solve]\ntarget = 0\nmax_iterations = 4000000000\nthreads = 2\n")), false, Vec::new()).unwrap();
+        desk.start("short stacks", config(PUSH_FOLD), true, Vec::new()).unwrap();
+        desk.start("never", config(PUSH_FOLD), false, Vec::new()).unwrap();
+        assert!(conflict(desk.start("turn", config(TURN), false, Vec::new())));
         assert!(conflict(desk.delete("turn")) && conflict(desk.rename("turn", "x")) && conflict(desk.compact("turn")));
         desk.stop("never").unwrap();
 
@@ -770,7 +853,7 @@ mod tests {
         let desk = folder.desk();
         // Groups hands on the river first, and says so.
         let setup = format!("{TURN}[solve]\nengine = \"sampling\"\ntime = 600\nthreads = 2\n");
-        desk.start("a", config(&setup), false).unwrap();
+        desk.start("a", config(&setup), false, Vec::new()).unwrap();
         wait("the solve gets going", || desk.jobs()[0].live().steps > 0);
         assert_eq!(desk.jobs()[0].live().note, "");
         desk.stop("a").unwrap();
@@ -782,7 +865,7 @@ mod tests {
     fn stored_solves_go_on() {
         let folder = Folder::new("resume");
         let desk = folder.desk();
-        desk.start("a", config(&format!("{TURN}[solve]\ntarget = 5\nthreads = 2\n")), false).unwrap();
+        desk.start("a", config(&format!("{TURN}[solve]\ntarget = 5\nthreads = 2\n")), false, Vec::new()).unwrap();
         let header = || desk.find("a").unwrap().header.unwrap();
         wait("the target is reached", || desk.jobs().is_empty());
         let quality = |h: &Header| h.result.as_ref().unwrap().exploitability.unwrap();
@@ -817,7 +900,7 @@ mod tests {
         let desk = folder.desk();
         for (name, engine, first, then) in [("a", "exact", 10, 25), ("b", "sampling", 3_000, 8_000)] {
             let solve = format!("[solve]\nengine = \"{engine}\"\ntarget = 0\nmax_iterations = {first}\nmax_deals = {first}\nthreads = 2\n");
-            desk.start(name, config(&format!("{TURN}{solve}")), false).unwrap();
+            desk.start(name, config(&format!("{TURN}{solve}")), false, Vec::new()).unwrap();
             wait("the first steps are done", || desk.jobs().is_empty());
             let steps = || desk.find(name).unwrap().header.unwrap().steps;
             let before = steps();
@@ -834,7 +917,7 @@ mod tests {
         let folder = Folder::new("target");
         let desk = folder.desk();
         let solve = "[solve]\nengine = \"sampling\"\nsampling_target = 4\nthreads = 4\n[abstraction]\nriver = 20\n";
-        desk.start("a", config(&format!("{TURN}{solve}")), false).unwrap();
+        desk.start("a", config(&format!("{TURN}{solve}")), false, Vec::new()).unwrap();
         wait("the target is reached", || desk.jobs().is_empty());
         let found = || desk.find("a").unwrap();
         let quality = || found().header.unwrap().history.iter().rev().find_map(|p| p.exploitability).unwrap();
@@ -855,7 +938,7 @@ mod tests {
     fn failures_and_changed_files_are_noticed() {
         let folder = Folder::new("failures");
         let desk = folder.desk();
-        desk.start("too large", config(&format!("{TURN}[solve]\nengine = \"exact\"\nmax_memory = 0.00001\n")), false).unwrap();
+        desk.start("too large", config(&format!("{TURN}[solve]\nengine = \"exact\"\nmax_memory = 0.00001\n")), false, Vec::new()).unwrap();
         wait("it fails", || desk.jobs().is_empty());
         let found = desk.find("too large").unwrap();
         assert!(found.header.is_none() && found.failure.unwrap().message.contains("needs"));
@@ -866,7 +949,7 @@ mod tests {
 
         // Somebody else puts another solve in the place of one that is open.
         for (name, steps) in [("one", 10), ("two", 20)] {
-            desk.start(name, config(&format!("{TURN}[solve]\ntarget = 0\nmax_iterations = {steps}\nthreads = 2\n")), false).unwrap();
+            desk.start(name, config(&format!("{TURN}[solve]\ntarget = 0\nmax_iterations = {steps}\nthreads = 2\n")), false, Vec::new()).unwrap();
         }
         wait("both are done", || desk.jobs().is_empty());
         let steps = || desk.open("one").unwrap().read().unwrap().steps();
@@ -879,7 +962,7 @@ mod tests {
     fn old_failures_go_with_the_old_name() {
         let folder = Folder::new("untested");
         let desk = folder.desk();
-        desk.start("a", config(PUSH_FOLD), false).unwrap();
+        desk.start("a", config(PUSH_FOLD), false, Vec::new()).unwrap();
         wait("it is solved", || desk.jobs().is_empty());
         let path = folder.0.join(format!("a.{EXTENSION}"));
         let whole = std::fs::read(&path).unwrap();
@@ -896,10 +979,10 @@ mod tests {
     fn new_solves_wait_for_the_memory_of_old_ones() {
         let folder = Folder::new("memory");
         let desk = folder.desk();
-        desk.start("old", config(PUSH_FOLD), false).unwrap();
+        desk.start("old", config(PUSH_FOLD), false, Vec::new()).unwrap();
         wait("the first one is done", || desk.jobs().is_empty());
         let looking = desk.open("old").unwrap();
-        desk.start("new", config(PUSH_FOLD), false).unwrap();
+        desk.start("new", config(PUSH_FOLD), false, Vec::new()).unwrap();
         std::thread::sleep(Duration::from_millis(400));
         assert!(desk.jobs()[0].live().phase == Phase::Preparing && Arc::strong_count(&looking) == 1);
         drop(looking);
@@ -908,14 +991,53 @@ mod tests {
     }
 
     #[test]
+    fn played_hands_go_on_street_by_street() {
+        let folder = Folder::new("played");
+        let desk = folder.desk();
+        let hand = |line: &str| {
+            let start = "[game]\nstacks = [12, 12]\n[preflop]\nopen = \"2bb\"\n[postflop]\nmax_raises = 0\n[solve]\nmax_deals = 3000\nthreads = 2\n";
+            config(&format!("{start}[played]\nline = \"{line}\"\nplayer = \"BB\"\nhand = \"8h7h\"\nboard = \"Kh6h4s2d\"\n"))
+        };
+        let next = |name: &str, line: &str| {
+            let mut settings = config(&format!("{TURN}[solve]\nengine = \"sampling\"\nmax_deals = 2000\nthreads = 2\n"));
+            (settings.spot, settings.played) = (None, hand(line).played);
+            Next { name: name.into(), settings }
+        };
+        // Something else is waiting already when the first solve ends.
+        desk.start("hand", hand("r2 c"), true, vec![next("flop", "x b2 c"), next("turn", "x")]).unwrap();
+        desk.start("other", config(PUSH_FOLD), false, Vec::new()).unwrap();
+        desk.start("folded", hand("r2 f"), true, vec![next("no flop", "x")]).unwrap();
+        assert!(matches!(desk.start("x", config(PUSH_FOLD), true, vec![next("y", "x")]), Err(Refusal::Invalid(_))));
+        for street in ["flop", "turn"] {
+            wait("the street is next", || desk.jobs().iter().map(|j| &j.name[..]).eq([street, "other", "folded"]));
+        }
+        wait("everything is done", || desk.jobs().is_empty());
+        let header = |name: &str| desk.find(name).unwrap().header.unwrap();
+        let judged = |name: &str| {
+            let judged = header(name).judged.clone().unwrap().decisions;
+            judged.iter().map(|d| (d.street, d.step, d.options[d.played].kind.clone())).collect::<Vec<_>>()
+        };
+        assert_eq!(judged("hand"), [(0, 1, "call".into())]);
+        assert_eq!(judged("flop"), [(1, 0, "check".into()), (1, 2, "call".into())]);
+        assert_eq!(judged("turn"), [(2, 0, "check".into())]);
+        let spot = |name: &str| header(name).config.spot.clone().unwrap();
+        assert_eq!((&spot("flop").board[..], &spot("flop").names[..]), ("Kh 6h 4s", &["BB".to_string(), "SB".into()][..]));
+        assert_eq!((&spot("turn").board[..], spot("turn").pot, spot("turn").stacks), ("Kh 6h 4s 2d", 8.0, vec![8.0, 8.0]));
+        // Every option is worth something, and stays so in the file.
+        assert!(header("flop").judged.clone().unwrap().decisions.iter().flat_map(|d| &d.options).all(|o| o.ev.is_some()));
+        // A hand that ends before the flop has none.
+        assert!(judged("folded") == [(0, 1, "fold".into())] && desk.find("no flop").is_err());
+    }
+
+    #[test]
     fn closing_stores_the_running_solve() {
         let folder = Folder::new("closing");
         let desk = folder.desk();
-        desk.start("a", config(&format!("{TURN}[solve]\ntarget = 0\nmax_iterations = 4000000000\nthreads = 2\n")), true).unwrap();
-        desk.start("b", config(PUSH_FOLD), false).unwrap();
+        desk.start("a", config(&format!("{TURN}[solve]\ntarget = 0\nmax_iterations = 4000000000\nthreads = 2\n")), true, Vec::new()).unwrap();
+        desk.start("b", config(PUSH_FOLD), false, Vec::new()).unwrap();
         wait("the solve gets going", || desk.jobs()[0].live().steps > 5);
         assert_eq!(desk.close(), ["b"]);
-        assert!(conflict(desk.start("c", config(PUSH_FOLD), false)));
+        assert!(conflict(desk.start("c", config(PUSH_FOLD), false, Vec::new())));
         let again = folder.desk();
         assert!(again.find("a").unwrap().header.unwrap().resumable && again.find("b").is_err());
     }

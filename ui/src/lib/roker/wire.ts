@@ -7,6 +7,7 @@ export interface GameConfig {
   blinds: [number, number];
   ante: number;
   bb_ante: number;
+  empty?: string[]; // positions that nobody has
 }
 
 export interface SpotConfig {
@@ -23,6 +24,15 @@ export interface IcmConfig {
   others: number[];
   field: [number, number][];
   bounties?: number[];
+}
+
+/** A hand that was played, which the solve is about. */
+export interface PlayedConfig {
+  line: string;
+  board?: string;
+  player?: string;
+  hand?: string;
+  id?: string;
 }
 
 export interface RakeConfig {
@@ -92,6 +102,7 @@ export interface Config {
   spot?: SpotConfig;
   icm?: IcmConfig;
   rake?: RakeConfig;
+  played?: PlayedConfig;
   preflop: PreflopConfig;
   postflop: PostflopConfig;
   abstraction: { flop?: number; turn?: number; river?: number };
@@ -179,7 +190,7 @@ export interface Details extends Entry {
 export interface Status {
   threads: number;
   folder: string;
-  jobs: { name: string; job: JobInfo }[]; // the first one is being worked on
+  jobs: { name: string; job: JobInfo; played: boolean }[]; // the first one is being worked on. played: it judges a hand
 }
 
 export type ActionKind = 'fold' | 'check' | 'call' | 'bet' | 'raise' | 'allin';
@@ -264,6 +275,117 @@ export interface RangeAnswer {
   weights: number[];
 }
 
+// ---- Hands that were played, see src/history.rs. Amounts are in chips, or in money at a cash table. ----
+
+export type Act = 'ante' | 'sb' | 'bb' | 'fold' | 'check' | 'call' | 'bet' | 'raise';
+
+export interface PlayedAction {
+  street: number;
+  player: number; // place in the list of players
+  act: Act;
+  chips: number; // what it adds to the pot
+  to: number; // the total bet on the street after it
+  allIn: boolean;
+}
+
+export interface PlayedHand {
+  id: string;
+  time: number; // unix seconds
+  level: number | null;
+  table: string;
+  seats: number;
+  button: number; // number of a seat
+  blinds: [number, number];
+  ante: number;
+  players: {
+    seat: number;
+    name: string;
+    stack: number;
+    bounty: string | null;
+    cards: string | null; // "KsAs", if they were seen
+    shown: string | null; // what they made
+    won: number;
+  }[];
+  hero: number | null;
+  actions: PlayedAction[];
+  board: string; // all cards that came
+  pot: number;
+  rake: number;
+  /** In the order of acting before the flop. The seat of the small blind can be empty. */
+  order: { seats: (number | null)[]; names: string[] } | null;
+  /** So many fold before anything happens, and a solve of the hand starts after them. */
+  gone: number;
+}
+
+/** A hand in the list. What is about one player is about the one whose cards are known. */
+export interface HandRow {
+  id: string;
+  time: number;
+  players: number;
+  position: string | null;
+  cards: string | null;
+  stack: number; // in big blinds, like what was won or lost
+  net: number;
+  played: boolean; // put chips in without having to
+  street: number; // the last one before a fold
+  showdown: boolean;
+  decisions: number;
+}
+
+export interface Session {
+  file: string;
+  name: string;
+  number: string | null;
+  buyIn: string | null;
+  place: number | null;
+  entrants: number | null;
+  prize: string | null;
+  hands: HandRow[];
+  problems: string[]; // hands that could not be read
+}
+
+export interface HandsAnswer {
+  accounts: { name: string; folder: string }[]; // those that were found on this computer
+  folder: string | null; // where the sessions are from
+  sessions: Session[]; // the latest first
+}
+
+/** A decision of a hand that was played, see src/review.rs. In big blinds. */
+export interface JudgedDecision {
+  step: number;
+  node: number;
+  street: number;
+  pot: number;
+  options: { kind: ActionKind; label: string; amount: number; frequency: number; ev?: number }[];
+  played: number;
+  share: number; // how much of the hand the solver still has here, 1 for those it has most of
+  others: number; // how often the others would have played like this
+  error: number;
+}
+
+/** A solve of one street of a hand that was played. */
+export interface Review {
+  id: string; // of the hand
+  name: string; // of the solve
+  street: number;
+  engine: Kind | null;
+  steps: number;
+  size: number;
+  saved: number | null; // unix seconds
+  complete: boolean; // it can be opened; otherwise only the results are left
+  job: JobInfo | null;
+  error: string | null;
+  judged: { steps: { street: number; player: number; action: number }[]; decisions: JudgedDecision[] } | null;
+}
+
+export interface ReviewRequest {
+  folder: string;
+  file: string;
+  ids: string[];
+  seconds: number; // for the first two streets each; less for the others
+  again?: boolean; // also those that were judged already
+}
+
 /** The server refused a request. */
 export class ApiError extends Error {
   readonly status: number; // 404 nothing there, 409 something is in the way, 422 a mistake in the request
@@ -320,6 +442,14 @@ export const roker = {
   rangeFromWeights: (weights: number[]) => request<RangeAnswer>('POST', '/range', { weights }),
   equity: (ranges: string[], board: string, signal?: AbortSignal) => request<EquityAnswer>('POST', '/equity', { ranges, board }, signal),
   icm: (body: { payouts: number[]; stacks: number[]; others: number[] }, signal?: AbortSignal) => request<IcmAnswer>('POST', '/icm', body, signal),
+  /** `folder`: where the hands are; '' for those of whoever has played last on this computer. */
+  hands: (folder: string) => request<HandsAnswer>('GET', `/hands?folder=${encodeURIComponent(folder)}`),
+  session: (folder: string, file: string) => request<PlayedHand[]>('GET', `/hands/session?folder=${encodeURIComponent(folder)}&file=${encodeURIComponent(file)}`),
+  /** Those that were stored `since` then, or are being worked on. */
+  reviews: (since = 0) => request<Review[]>('GET', `/hands/reviews?since=${since}`),
+  /** Keeps only the results of all of them. */
+  stripReviews: () => request<null>('POST', '/hands/reviews/strip', {}),
+  review: (body: ReviewRequest) => request<{ started: string[]; refused: [string, string][] }>('POST', '/hands/reviews', body),
   solves: () => request<Entry[]>('GET', '/solves'),
   details: (name: string) => request<Details>('GET', solve(name)),
   /** `compact`: only the strategies are kept at the end. */

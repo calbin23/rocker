@@ -35,6 +35,8 @@ pub struct Config {
     pub icm: Option<IcmConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rake: Option<RakeConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub played: Option<PlayedConfig>,
     #[serde(default)]
     pub preflop: PreflopConfig,
     #[serde(default)]
@@ -59,9 +61,15 @@ pub struct GameConfig {
     /// Single ante paid by the big blind.
     #[serde(default)]
     pub bb_ante: f64,
+    /// Positions whose seats are empty, such as a small blind who was knocked out the hand
+    /// before. They pay nothing and are out from the start; whatever their stack is, it is not
+    /// used.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub empty: Vec<String>,
 }
 
-/// A postflop situation. Players are listed in acting order (out of position first).
+/// A postflop situation. Players are listed in acting order (out of position first). Some may be
+/// all-in already, with nothing left in their stack.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpotConfig {
@@ -106,6 +114,28 @@ pub struct RakeConfig {
     pub no_flop_no_drop: bool,
 }
 
+/// A hand that was really played. The tree holds its line, whatever sizes and limits the rest of
+/// the configuration sets, and the sampling engine learns what comes after every step of it, even
+/// after those that a good player would never take.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PlayedConfig {
+    /// What the players did, in order: `f` (fold), `x` (check), `c` (call), `a` (all-in), or `b`
+    /// and `r` with the total bet of the street in big blinds, e.g. `f r2.5 c f`.
+    pub line: String,
+    /// All cards that came, also those after the last street of the line.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub board: String,
+    /// Whose decisions are judged, by position, and what that player held.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub player: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub hand: String,
+    /// Which hand it is, for those who keep a list of them.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub id: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Limp {
@@ -145,8 +175,12 @@ pub struct PreflopConfig {
     /// Always offer all-in when the effective stack is at most this many big blinds.
     pub allin_below: f64,
     /// Calls that would take more players than this to the flop are not offered.
-    /// Calling an all-in is always possible.
+    /// Calling an all-in is possible beyond that.
     pub max_flop_players: usize,
+    /// The same for calls of an all-in. With many short stacks, leaving out what hardly ever
+    /// happens makes the tree a lot smaller.
+    #[serde(skip_serializing_if = "is_table")]
+    pub max_allin_players: usize,
     /// Players who have not voluntarily put money in may still call when there have been
     /// at most this many raises.
     pub cold_call_raises: usize,
@@ -181,6 +215,9 @@ pub struct PostflopConfig {
     pub allin_threshold: f64,
     /// Always offer all-in when the stack-to-pot ratio is at most this.
     pub allin_spr: f64,
+    /// With more players than this in the pot, everybody checks.
+    #[serde(skip_serializing_if = "is_table")]
+    pub max_players: usize,
     pub flop: StreetSizes,
     pub turn: StreetSizes,
     pub river: StreetSizes,
@@ -265,6 +302,9 @@ fn is_f64_max(x: &f64) -> bool {
 fn yes() -> bool {
     true
 }
+fn is_table(players: &usize) -> bool {
+    *players >= MAX_PLAYERS
+}
 
 impl Default for PreflopConfig {
     fn default() -> Self {
@@ -281,6 +321,7 @@ impl Default for PreflopConfig {
             allin_threshold: 0.5,
             allin_below: 20.0,
             max_flop_players: 3,
+            max_allin_players: MAX_PLAYERS,
             cold_call_raises: 1,
         }
     }
@@ -295,6 +336,7 @@ impl Default for PostflopConfig {
             max_raises: 2,
             allin_threshold: 0.67,
             allin_spr: 1.5,
+            max_players: MAX_PLAYERS,
             flop: StreetSizes::default(),
             turn: StreetSizes::default(),
             river: StreetSizes::default(),
@@ -480,8 +522,14 @@ impl Config {
                 if let Some(bad) = self.preflop.open_by_position.keys().find(|k| !names.contains(&k.as_str())) {
                     return Err(format!("open_by_position: unknown position '{bad}' (use {})", names.join(", ")));
                 }
-                if self.preflop.max_flop_players < 2 {
-                    return Err("max_flop_players must be at least 2".into());
+                if let Some(bad) = game.empty.iter().find(|e| !names[..n - 1].contains(&e.as_str())) {
+                    return Err(format!("the seat of '{bad}' cannot be empty (use {})", names[..n - 1].join(", ")));
+                }
+                if game.empty.iter().collect::<std::collections::BTreeSet<_>>().len() + 2 > n {
+                    return Err("at least two seats must be taken".into());
+                }
+                if self.preflop.max_flop_players < 2 || self.preflop.max_allin_players < 2 {
+                    return Err("max_flop_players and max_allin_players must be at least 2".into());
                 }
             }
             (None, Some(spot)) => {
@@ -498,7 +546,14 @@ impl Config {
                 if let Some(name) = spot.names.iter().enumerate().find_map(|(i, a)| spot.names[..i].contains(a).then_some(a)) {
                     return Err(format!("[spot] has two players called '{name}'"));
                 }
-                positive("stacks", &spot.stacks)?;
+                let left: Vec<f64> = spot.stacks.iter().copied().filter(|&s| s != 0.0).collect();
+                positive("stacks", &left)?;
+                if left.len() < 2 {
+                    return Err("[spot] at least two players need chips to bet with".into());
+                }
+                if left.len() < n && self.icm.is_some() {
+                    return Err("[spot] with ICM, nobody can be all-in already".into());
+                }
                 positive("the pot", &[spot.pot])?;
                 positive("the big blind", &[spot.big_blind])?;
                 countable(spot.stacks.iter().sum::<f64>() + spot.pot, "big_blind")?;

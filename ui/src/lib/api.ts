@@ -231,8 +231,8 @@ function asJob(d: Details): JobInfo {
 async function readStatus(): Promise<StatusResponse> {
   const server = await roker.status();
   live = server.jobs[0]?.name ?? '';
-  // The first visit starts with what the solver is doing.
-  if (!active.get() && live) active.set(live);
+  // The first visit starts with what the solver is doing, unless it judges a hand: that has a page of its own.
+  if (!active.get() && live && !server.jobs[0].played) active.set(live);
   const name = active.get();
   if (!name) return { ...IDLE, threads: server.threads };
   let d: Details;
@@ -479,6 +479,8 @@ export interface Question {
 }
 
 export const api = {
+  /** A solve is made anew under the same name: nothing that is known about it holds any more. */
+  forget,
   /** Starts a new solve. `queued`: it has to wait for others. */
   start: async (config: Config, compact: boolean): Promise<{ name: string; queued: boolean }> => {
     const [saved, { jobs }] = await Promise.all([roker.solves(), roker.status()]);

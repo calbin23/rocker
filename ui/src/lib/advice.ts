@@ -3,6 +3,9 @@
 import { HANDS, RANGE_EPS, combosOf, num, pct, worth } from './poker';
 import type { HandInfo, NodeAction, NodeResponse } from './types';
 
+/** What the advice has to know about a decision. */
+export type Situation = Pick<NodeResponse, 'street' | 'pot' | 'perBb' | 'evError' | 'unit' | 'actions' | 'combos'>;
+
 const bb = (x: number) => `${num(x)} bb`;
 const top = (xs: number[]) => xs.indexOf(Math.max(...xs));
 const list = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
@@ -13,7 +16,7 @@ const list = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1)
  * Actions closer than this in EV count as equal: two solves of a spot differ by about as much, and so do
  * two estimates of what a hand is worth.
  */
-export const sameEv = (node: NodeResponse): number => Math.max(node.perBb * Math.max(0.03, (node.street ? 0.02 : 0.01) * node.pot), node.evError);
+export const sameEv = (node: Situation): number => Math.max(node.perBb * Math.max(0.03, (node.street ? 0.02 : 0.01) * node.pot), node.evError);
 
 /** With fewer visits than this, the best action of a hand is often a matter of luck. */
 const ENOUGH = 30;
@@ -36,7 +39,7 @@ export interface Advice {
 }
 
 /** Null when the solve has no numbers for this hand: it is not in the starting range, or was never played here. */
-export function advise(node: NodeResponse, hand: Pick<HandInfo, 'freqs' | 'evs' | 'weight'>): Advice | null {
+export function advise(node: Situation, hand: Pick<HandInfo, 'freqs' | 'evs' | 'weight'>): Advice | null {
   const { freqs, evs, weight } = hand;
   if (!freqs || !evs) return null;
   const same = sameEv(node);
@@ -69,9 +72,9 @@ export const GRADES: Record<Grade, { name: string; means: string; color: string 
 };
 
 /** What the pot is worth in the unit of the EVs. */
-export const stake = (node: NodeResponse): number => node.pot * node.perBb;
+export const stake = (node: Situation): number => node.pot * node.perBb;
 
-export function gradeOf(advice: Advice, action: number, node: NodeResponse): Grade {
+export function gradeOf(advice: Advice, action: number, node: Situation): Grade {
   if (action === advice.best) return 'best';
   if (advice.fine[action]) return 'fine';
   const share = advice.costs[action] / stake(node);
@@ -97,7 +100,7 @@ const lower = (s: string) => s[0].toLowerCase() + s.slice(1);
 const upper = (s: string) => s[0].toUpperCase() + s.slice(1);
 
 /** "With AKo the solver raises to 4.5 bb 62% of the time and calls 2 bb 38%." */
-export function mix(node: NodeResponse, advice: Advice, cls: number): string {
+export function mix(node: Situation, advice: Advice, cls: number): string {
   const main = node.actions!
     .map((a, i) => ({ does: words(a, 'does'), f: advice.freqs[i] }))
     .filter((x) => x.f >= 0.05)
@@ -107,7 +110,7 @@ export function mix(node: NodeResponse, advice: Advice, cls: number): string {
 }
 
 /** What to say about a choice, after the name of its grade. */
-export function verdict(node: NodeResponse, advice: Advice, action: number, cls: number): string {
+export function verdict(node: Situation, advice: Advice, action: number, cls: number): string {
   const solver = mix(node, advice, cls), cost = advice.costs[action];
   if (action === advice.best) return solver;
   if (advice.fine[action]) return `It is worth about as much as the best move, which is to ${lower(words(node.actions![advice.best]))}. ${solver}`;

@@ -49,6 +49,8 @@ pub struct Tree {
     pub actions: Vec<Action>,
     pub terminals: Vec<Terminal>,
     pub num_decisions: usize,
+    /// Decisions on the line that was played, each with the node that it led to.
+    pub line: Vec<(u32, u32)>,
 }
 
 /// Size of a tree without building it.
@@ -71,6 +73,7 @@ impl Tree {
             actions: vec![Action::Check],
             terminals: Vec::new(),
             num_decisions: 0,
+            line: Vec::new(),
         };
         let (state, outcome) = rules.start();
         tree.nodes.push(Node {
@@ -116,6 +119,10 @@ impl Tree {
         node.player = state.to_act as u8;
         node.index = self.num_decisions as u32;
         self.num_decisions += 1;
+        if let Some(played) = self.rules.played(state) {
+            let at = actions.iter().position(|&a| a == played).expect("what was played is always possible");
+            self.line.push((id as u32, (first + at) as u32));
+        }
         for &action in &actions {
             self.nodes.push(Node {
                 first_child: 0,
@@ -236,6 +243,21 @@ mod tests {
         let t = Tree::build(&r, 10_000_000).unwrap();
         assert_eq!(t.stats(), Tree::measure(&r, u64::MAX));
         assert!(Tree::build(&r, 1000).is_err());
+    }
+
+    #[test]
+    fn the_played_line_is_in_the_tree() {
+        let r = rules(
+            "[game]\nstacks = [30, 30, 30, 30]\n[played]\nline = \"c c c x / x b1.1 c f c / x b3.3 f f\"\nplayer = \"BB\"",
+        );
+        let t = Tree::build(&r, 10_000_000).unwrap();
+        assert_eq!(t.line.len(), 13);
+        // Every step goes on where the last one ended.
+        assert!(t.line[0].0 == 0 && t.line.windows(2).all(|w| w[0].1 == w[1].0));
+        let end = t.line.last().unwrap().1 as usize;
+        assert_eq!(t.nodes[end].kind, NodeKind::FoldOut);
+        assert!(t.describe_line(end).ends_with("BB bet 3.3bb (45%), CO fold, SB fold"), "{}", t.describe_line(end));
+        assert_eq!(t.stats(), Tree::measure(&r, u64::MAX));
     }
 
     #[test]

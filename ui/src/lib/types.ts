@@ -92,6 +92,20 @@ export interface PlayerInfo {
   eqr?: number;
 }
 
+/** A table to draw: a point of a solve, or a moment of a hand that was played. */
+export interface TableTop {
+  players: (Pick<PlayerInfo, 'seat' | 'position' | 'stack' | 'committed' | 'folded' | 'allin' | 'isActor'> & {
+    name?: string;
+    cards?: string[] | null; // open on the table
+    won?: string; // what the player gets in the end
+  })[];
+  pot: number;
+  board: string[];
+  dealer: number;
+  actor?: number;
+  places?: number; // seats at the table, if some are empty
+}
+
 export interface MatrixCell {
   hand: string;
   weight: number;

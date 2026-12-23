@@ -2,6 +2,7 @@
 
 use roker::cards::*;
 use roker::range::Range;
+use roker::review::Judged;
 use roker::solve::{Forecast, Progress, Solution, Solver, gib};
 use roker::store::Header;
 use roker::view::{Kind, Runout, View};
@@ -52,6 +53,18 @@ pub fn result(s: &Solution) {
     }
 }
 
+/// What the decisions of a hand that was played were worth.
+pub fn judged(judged: &Judged) {
+    for d in &judged.decisions {
+        let best = d.options.iter().filter_map(|o| o.ev).fold(f32::MIN, f32::max);
+        say!("\n{}, pot {}bb:", roker::betting::STREET_NAMES[d.street as usize], number(d.pot));
+        for (i, o) in d.options.iter().enumerate() {
+            let cost = o.ev.map_or("unknown".into(), |ev| if ev == best { "best".into() } else { format!("{:.2}bb worse", best - ev) });
+            say!("  {} {:<22} {:>5.1}%  {cost}", if i == d.played { "->" } else { "  " }, o.label, o.frequency * 100.0);
+        }
+    }
+}
+
 pub fn forecast(f: &Forecast) {
     say!("{} engine, {} nodes", f.engine, count(f.nodes));
     let streets = roker::betting::STREET_NAMES;
@@ -81,6 +94,7 @@ pub fn header(h: &Header, size: u64) {
         }
         say!("EV: {}", r.ev.iter().map(|e| format!("{e:.4}")).collect::<Vec<_>>().join(", "));
     }
+    h.judged.iter().for_each(judged);
     say!("\n{}", h.config.to_toml());
 }
 

@@ -137,6 +137,7 @@ pub fn run(options: Options) -> Result<(), String> {
     };
     drop(checker);
     solution.check();
+    solution.judge(&stopped)?;
     if live {
         put!("\r\x1b[2K");
     }
@@ -151,6 +152,7 @@ pub fn run(options: Options) -> Result<(), String> {
         }
     );
     show::result(&solution);
+    solution.judged.iter().for_each(show::judged);
     if let Some(path) = &path {
         solution.save(path, options.compact)?;
         let size = std::fs::metadata(path).map_or(0, |m| m.len());

@@ -9,6 +9,7 @@ use crate::config::{Config, Engine, SpotConfig, UNITS_PER_BB};
 use crate::exact;
 use crate::payoff::Payoffs;
 use crate::range::Range;
+use crate::review::Judged;
 use crate::sampled::{self, CardModel, Deviation, Estimate, Grouping, Options};
 use crate::simd::Half;
 use crate::tree::{Tree, TreeStats};
@@ -126,6 +127,8 @@ pub struct Solution {
     pub result: Option<Progress>,
     /// What deviating was worth when it was last tested.
     pub gains: Option<Gains>,
+    /// Decisions of a hand that was played, once they were judged.
+    pub judged: Option<Judged>,
     pub seconds: f64,
     /// False if only the average strategies were kept, so solving cannot go on.
     pub resumable: bool,
@@ -435,6 +438,7 @@ impl Solution {
             history: Vec::new(),
             result: None,
             gains: None,
+            judged: None,
             seconds: 0.0,
             resumable: true,
             stored_steps: 0,
@@ -669,17 +673,9 @@ impl Solution {
         }
     }
 
-    /// What the pot is worth at the start, in the unit of the payoffs. For prizes, that is
-    /// roughly what winning it adds to a player's equity, in proportion to the chips.
+    /// What the pot is worth at the start, in the unit of the payoffs.
     pub(crate) fn pot_worth(&self) -> f64 {
-        let pot = self.starting_pot();
-        if !self.payoffs.is_icm() {
-            return pot;
-        }
-        let players = self.tree.rules.num_players;
-        let chips: f64 = self.tree.rules.start_stacks[..players].iter().map(|&s| s as f64 / UNITS_PER_BB).sum();
-        let equity: f64 = (0..players).map(|p| self.payoffs.baseline(p)).sum();
-        equity / chips * pot
+        self.payoffs.worth(self.tree.rules.start().0.pot())
     }
 
     fn remember(&mut self, entry: Progress) {

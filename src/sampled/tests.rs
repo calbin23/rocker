@@ -126,7 +126,9 @@ fn simulate(s: &Solver, hands: u64) -> Vec<Estimate> {
                 while s.tree.nodes[node].kind == NodeKind::Decision {
                     let at = &s.tree.nodes[node];
                     let mut p = vec![0.0; at.num_actions as usize];
-                    s.strategy(node, deal.board(at.street), &[deal.hands[at.player as usize]], &mut p);
+                    let hand = deal.hands[at.player as usize];
+                    s.strategy(node, deal.board(at.street), &[hand], &mut p);
+                    s.slips(node, deal.board(at.street))(hand as usize, &mut p);
                     let mut u = rng.uniform();
                     let choice = p.iter().position(|&p| {
                         u -= p;
@@ -159,7 +161,7 @@ fn check_against_simulation(toml: &str) {
         assert!(total.abs() < 5.0 * error, "payoffs add up to {total}");
     }
     for (a, b) in walked.iter().zip(&played) {
-        assert!((a.mean - b.mean).abs() < 4.5 * (a.error.powi(2) + b.error.powi(2)).sqrt(), "{a:?} vs {b:?}");
+        assert!((a.mean - b.mean).abs() <= 4.5 * (a.error.powi(2) + b.error.powi(2)).sqrt(), "{a:?} vs {b:?}");
     }
 }
 
@@ -191,6 +193,94 @@ fn raked_heads_up_play_matches_simulation() {
     check_against_simulation(
         "[game]\nstacks = [12, 12]\n[rake]\npercent = 5\ncap = 0.5\n[preflop]\nopen = \"2.5bb\"\nlimp = \"all\"\n",
     );
+}
+
+#[test]
+fn a_missing_small_blind_matches_simulation() {
+    check_against_simulation(
+        "[game]\nstacks = [8, 5, 1, 14]\nante = 0.125\nempty = [\"SB\"]\n[preflop]\nopen = [\"2.5bb\", \"allin\"]\nlimp = \"all\"\n\
+         [postflop]\nbet = \"75%\"\nmax_raises = 1\n",
+    );
+}
+
+#[test]
+fn players_without_chips_match_simulation() {
+    let toml = "[spot]\nboard = \"KsQd7h4c\"\npot = 6\nstacks = [9, 0, 9]\nranges = [\"AA,KQ,87s\", \"KK,AQ,JTs\", \"99,A5s,K7s\"]\n\
+        [postflop]\nbet = [\"100%\"]\nmax_raises = 1";
+    let mut s = lossless(toml, Options::default());
+    s.run(20_000, &|| false);
+    for (a, b) in s.evaluate(60_000, 3, &|| false).iter().zip(&simulate(&s, 1_000_000)) {
+        println!("walked {a:?} played {b:?}");
+        assert!((a.mean - b.mean).abs() < 4.5 * a.error.hypot(b.error), "{a:?} vs {b:?}");
+    }
+}
+
+/// Three players who limp, a small raise and a bet of a size of its own.
+const PLAYED: &str = "[game]\nstacks = [8, 5, 14]\nante = 0.125\n[preflop]\nopen = [\"2.5bb\", \"allin\"]\nlimp = \"none\"\n\
+    max_flop_players = 2\n[postflop]\nbet = \"75%\"\nmax_raises = 1\n[played]\nline = \"c c r2 c c / x b1.3 f c / x x / b3 c\"\nplayer = \"SB\"\n";
+
+#[test]
+fn played_lines_match_simulation() {
+    check_against_simulation(PLAYED);
+}
+
+#[test]
+fn played_lines_with_prizes_match_simulation() {
+    check_against_simulation(
+        "[game]\nstacks = [7, 4, 9, 6]\n[icm]\npayouts = [50, 30, 20]\nothers = [5]\n[preflop]\nopen = [\"2bb\", \"allin\"]\n\
+         3bet = \"allin\"\n3bet_oop = \"allin\"\nmax_flop_players = 2\n[postflop]\nbet = \"100%\"\nmax_raises = 0\n\
+         [played]\nline = \"c f c x / x b1 c f\"\nplayer = \"SB\"\n",
+    );
+}
+
+/// Following the line more often than the strategies do must not change what anything is worth.
+#[test]
+fn steering_changes_no_values() {
+    let mut s = from_preflop(PLAYED, Options::default());
+    s.run(20_000, &|| false);
+    let scratch = Table::zeroed(s.regrets.len(), true).unwrap();
+    let average = s.average();
+    let mut means = Vec::new();
+    for learn in [None, Some(&scratch)] {
+        let task = Task { hero: average, others: average, learn, average: None, weights: [1.0, 0.0] };
+        let (_, parts) = s.for_deals(0..150_000, 5, &s.cards, task, &|| false, Moments::default, |walker, _, m| {
+            let mut values = [0.0; MAX_PLAYERS];
+            (0..3).for_each(|p| values[p] = walker.traverse(p));
+            m.add(&values);
+        });
+        means.push(parts.into_iter().fold(Moments::default(), Moments::merge).estimates(3));
+    }
+    println!("plain {:?}\nsteered {:?}", means[0], means[1]);
+    for (a, b) in means[0].iter().zip(&means[1]) {
+        assert!((a.mean - b.mean).abs() < 4.5 * a.error.hypot(b.error), "{a:?} vs {b:?}");
+    }
+}
+
+/// Nobody goes all-in with 40 big blinds in equilibrium. Those who do it still have something.
+#[test]
+fn absurd_steps_get_plausible_hands() {
+    let toml = "[game]\nstacks = [40, 40]\n[preflop]\nonly = true\nlimp = \"none\"\nopen = \"2.5bb\"\n3bet = \"allin\"\n3bet_oop = \"allin\"\n\
+        allin_below = 0\n[played]\nline = \"a c\"\nplayer = \"BB\"\n";
+    let mut s = from_preflop(toml, Options::default());
+    for _ in 0..6 {
+        s.run(60_000, &|| false);
+    }
+    let (shove, call) = (s.tree.line[0].1 as usize, s.line.step(1).taken);
+    let of = |name: &str| {
+        let range = Range::parse(name).unwrap();
+        (0..NUM_COMBOS).find(|&c| range.weights[c] > 0.0).unwrap()
+    };
+    let behind = s.reach(shove, &[]);
+    let holds = |name: &str| behind[0][of(name)] / behind[0].iter().copied().fold(0.0, f32::max);
+    println!("shoves: 88 {:.3} AKo {:.3} A9s {:.3} KTs {:.3} 72o {:.4} 83o {:.4}", holds("88"), holds("AKo"), holds("A9s"), holds("KTs"), holds("72o"), holds("83o"));
+    assert!(holds("AKo") > 0.3 && holds("88") > 0.1 && holds("72o") < 0.01 && holds("83o") < 0.01);
+    let calls = |name: &str| {
+        let mut out = vec![0.0; 2];
+        s.strategy(shove, &[], &[of(name) as u16], &mut out);
+        out[call]
+    };
+    println!("calls: AA {} AKs {} TT {} K9o {} 72o {}", calls("AA"), calls("AKs"), calls("TT"), calls("K9o"), calls("72o"));
+    assert!(calls("AA") > 0.95 && calls("AKs") > 0.95 && calls("TT") > 0.9 && calls("K9o") < 0.1 && calls("72o") < 0.02);
 }
 
 const TURN_SPOT: &str = "[spot]\nboard = \"KsQd7h4c\"\npot = 4\nstacks = [9, 9]\n\
