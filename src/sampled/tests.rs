@@ -246,11 +246,59 @@ fn best_responses_match_the_exact_engine() {
     let mut s = lossless(TURN_SPOT, Options::default());
     s.run(20_000, &|| false);
     let exact = judge(&s);
+    let mut responses = s.responses().unwrap();
     for hero in 0..2 {
-        let d = s.best_response(hero, 150_000, 100_000, &|| false).unwrap();
+        s.train(&mut responses, hero, 150_000, &|| false);
+        let d = s.test(&responses, hero, &|d| d.deals >= 100_000, &|| false);
         let gain = exact.best_response[hero] - exact.ev[hero];
         println!("player {hero}: {d:?}, exact ev {:.4} gain {gain:.4}", exact.ev[hero]);
         assert!((d.ev.mean - exact.ev[hero]).abs() < 5.0 * d.ev.error);
         assert!(d.gain.mean < gain + 4.0 * d.gain.error && d.gain.mean > 0.75 * gain);
     }
+}
+
+/// Stops at a target, and is about as good as that by the judgement of the exact engine.
+#[test]
+fn targets_are_reached() {
+    use crate::accuracy::{Checker, advance};
+    use crate::solve::{Finish, Solution, Solver as Engine};
+    use std::time::Duration;
+    let spot = "[spot]\nboard = \"KsQd7h4c\"\npot = 4\nstacks = [9, 9]\nranges = [\"AA,KQ,87s,A5s\", \"KK,AQ,JTs,99,K7s\"]\n\
+        [abstraction]\nriver = 0\n[solve]\nengine = \"sampling\"\n";
+    let solve = |s: &mut Solution| {
+        let mut checker = Checker::new(s).unwrap();
+        loop {
+            if let Some(finish) = advance(s, &mut checker, Duration::from_millis(300), &|| false) {
+                return finish;
+            }
+        }
+    };
+    let truth = |s: &Solution| match &s.solver {
+        Engine::Sampling(e) => judge(e).exploitability() / 4.0 * 100.0,
+        _ => unreachable!(),
+    };
+    let mut s = Solution::new(&Config::from_toml(&format!("{spot}sampling_target = 3\n")).unwrap(), &|_| {}).unwrap();
+    assert_eq!((s.limits.target, s.limits.seconds), (3.0, f64::INFINITY));
+    assert_eq!(solve(&mut s), Finish::Target);
+    let found = s.history.last().unwrap().exploitability.unwrap();
+    println!("found {found:.2}%, really {:.2}% after {} deals", truth(&s), s.steps());
+    assert!(found <= 3.0 && truth(&s) < 2.0 * 3.0 && truth(&s) > 0.7 * found);
+    assert_eq!(s.gains.as_ref().unwrap().steps, s.steps());
+
+    // Going on without anything else heads for the same target, and is there already.
+    let steps = s.steps();
+    s.go_on(None, None, None);
+    assert!(s.reached() == Some(Finish::Target) && Checker::new(&s).unwrap().is_none());
+    let better = found * 0.7;
+    s.go_on(None, Some(better), None);
+    assert!(s.expected_end().unwrap() > s.seconds);
+    assert_eq!(solve(&mut s), Finish::Target);
+    println!("then really {:.2}% after {} deals", truth(&s), s.steps());
+    assert!(s.steps() > steps && truth(&s) < 2.0 * better);
+
+    // More time is more time, however good it is.
+    let seconds = s.seconds;
+    s.go_on(Some(0.5), None, None);
+    assert!(s.limits.target == 0.0 && Checker::new(&s).unwrap().is_none());
+    assert!(solve(&mut s) == Finish::Time && s.seconds >= seconds + 0.5);
 }

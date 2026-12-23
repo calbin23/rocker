@@ -115,7 +115,9 @@ function completion(job: JobInfo): number | null {
   const parts: number[] = [];
   if (job.time_limit) parts.push(job.seconds / job.time_limit);
   if (job.step_limit && job.engine === 'sampling') parts.push(job.steps / job.step_limit);
-  if (job.target && job.exploitability) {
+  // Sampled solves are only checked now and then, and say themselves when they expect to be there.
+  if (job.expected_end) parts.push(job.seconds / job.expected_end);
+  else if (job.target && job.exploitability && job.engine !== 'sampling') {
     // Exploitability falls roughly with the power of 1.5 of the iterations, from about 100% of the pot. This
     // turns it into something that grows evenly with time.
     const way = (percent: number) => (100 / Math.max(percent, 1e-6)) ** (1 / 1.5);
@@ -131,22 +133,26 @@ function timeLeft(job: JobInfo): number | null {
 }
 
 /** Time that a solve is meant to take at most, in seconds; 0 for no limit. */
-const timeOf = (c: Config, sampled: boolean): number => c.solve.time || (sampled && !c.solve.max_deals ? 300 : 0);
+const timeOf = ({ solve: s }: Config, sampled: boolean): number => s.time || (sampled && !s.max_deals && !s.sampling_target ? 300 : 0);
+
+/** Exploitability at which a solve is meant to end, in % of the pot; 0 if nobody looks at it. */
+const targetOf = ({ solve: s }: Config, sampled: boolean): number => (sampled ? (s.sampling_target ?? 0) : s.target);
 
 /** Did a solve get as far as these settings ask for? */
 function satisfied(d: Entry, c: Config): boolean {
-  const { target, max_deals, max_iterations } = c.solve, sampled = d.engine === 'sampling', time = timeOf(c, sampled);
+  const { max_deals, max_iterations } = c.solve, sampled = d.engine === 'sampling', time = timeOf(c, sampled), target = targetOf(c, sampled);
   if (time > 0 && d.seconds >= time - 0.5) return true;
-  if (sampled) return max_deals > 0 && d.steps >= max_deals;
-  return d.steps >= max_iterations || (d.exploitability !== null && d.exploitability <= target);
+  if (d.exploitability !== null && d.exploitability <= target) return true;
+  return sampled ? max_deals > 0 && d.steps >= max_deals : d.steps >= max_iterations;
 }
 
 /** What is left to do until then. */
 function missing(d: Entry, c: Config): Limits {
-  const { target, max_deals, max_iterations } = c.solve, sampled = d.engine === 'sampling', time = timeOf(c, sampled);
+  const { max_deals, max_iterations } = c.solve, sampled = d.engine === 'sampling', time = timeOf(c, sampled), target = targetOf(c, sampled);
   return {
     ...(time > 0 ? { seconds: time - d.seconds } : {}),
-    ...(sampled ? (max_deals > 0 ? { steps: max_deals } : {}) : { target, steps: max_iterations }),
+    ...(target > 0 ? { target } : {}),
+    ...(sampled ? (max_deals > 0 ? { steps: max_deals } : {}) : { steps: max_iterations }),
   };
 }
 
@@ -156,15 +162,15 @@ function accuracyOf(d: Details): Accuracy | null {
     if (checking.name !== d.name) checking = { name: d.name, since: Date.now(), seconds: checkSeconds(d.players.length) };
     return { ...none, state: 'running', progress: Math.min(0.99, (Date.now() - checking.since) / 1000 / checking.seconds) };
   }
-  if (d.test_error) return { ...none, state: 'error', error: d.test_error, progress: 0 };
+  if (d.warning) return { ...none, state: 'error', error: d.warning, progress: 0 };
   // A check of an earlier state of the solve says nothing about it now.
   if (d.engine !== 'sampling' || !d.gains || d.gains.steps !== d.steps || !d.config) return null;
   const { gain, gain_error: error } = d.gains, n = gain.length;
   const names = positionsOf(d);
-  const seats = seatsOf(n, !!d.config.game).map((seat, p) => ({ seat, position: names[seat], gain: gain[p], margin: error[p] }));
+  const seats = seatsOf(n, !!d.config.game).map((seat, p) => ({ seat, position: names[seat], gain: Math.max(gain[p], 0), margin: error[p] }));
   return {
-    ...none, state: 'done', progress: 1, gain: gain.reduce((s, x) => s + x, 0) / n, margin: Math.hypot(...error) / n,
-    seats: seats.sort((a, b) => a.seat - b.seat),
+    ...none, state: 'done', progress: 1, gain: gain.reduce((s, x) => s + Math.max(x, 0), 0) / n, margin: Math.hypot(...error) / n,
+    seats: seats.sort((a, b) => a.seat - b.seat), pot: d.gains.pot,
   };
 }
 
@@ -206,13 +212,19 @@ function noteOf(d: Details, server: Status): string {
   return { queued: 'Waiting', preparing: 'Setting up', solving: '', testing: '', saving: 'Saving' }[job.phase];
 }
 
+/** Half the exploitability of a sampled solve takes about four times as long. */
+function expectedEnd(d: Details, sampled: boolean): number | null {
+  const target = targetOf(d.config!, sampled);
+  return sampled && target && d.exploitability ? d.seconds * Math.max(d.exploitability / target, 1) ** 2 : null;
+}
+
 /** A solve that nobody works on, as if somebody did: with the limits of its settings. */
 function asJob(d: Details): JobInfo {
-  const { target, max_deals, max_iterations } = d.config!.solve, sampled = d.engine === 'sampling';
+  const { max_deals, max_iterations } = d.config!.solve, sampled = d.engine === 'sampling';
   return {
     task: 'continue', phase: 'solving', note: '', seconds: d.seconds, steps: d.steps, rate: 0, engine: d.engine, exploitability: d.exploitability,
-    time_limit: timeOf(d.config!, sampled) || null, step_limit: (sampled ? max_deals : max_iterations) || null, target: sampled ? null : target,
-    nodes: d.nodes, table_bytes: null,
+    time_limit: timeOf(d.config!, sampled) || null, step_limit: (sampled ? max_deals : max_iterations) || null, target: targetOf(d.config!, sampled) || null,
+    expected_end: expectedEnd(d, sampled), nodes: d.nodes, table_bytes: null,
   };
 }
 
@@ -248,7 +260,8 @@ async function readStatus(): Promise<StatusResponse> {
     elapsedMs: d.seconds * 1000,
     itersPerSec: solving ? job.rate : d.seconds > 0 ? d.steps / d.seconds : 0,
     memoryMB: (job?.table_bytes ?? checks.get(name)?.bytes ?? 0) / 2 ** 20 || null,
-    exploitability: d.exploitability === null ? null : (d.exploitability / 100) * (config.pot || 1),
+    exploitability: d.exploitability,
+    target: (job ? job.target : targetOf(d.config, d.engine === 'sampling')) || null,
     accuracy: accuracyOf(d),
     note: noteOf(d, server),
     tree: treeOf(d),
@@ -334,7 +347,7 @@ async function spotConfig(solve: string, node: NodeResponse, flop: string[]): Pr
   const board = [...node.board, ...[...flop].sort((a, b) => cardId(b) - cardId(a))];
   const { config } = await roker.spot(solve, node.at, board), players = config.spot!.stacks.length;
   // There is nothing about this flop yet, so a rough answer is worth having. The limits were for the preflop solve.
-  if (players > 2 && flop.length) return { ...config, solve: { ...config.solve, engine: 'sampling', time: 0, max_deals: 0 } };
+  if (players > 2 && flop.length) return { ...config, solve: { ...config.solve, engine: 'sampling', time: 0, max_deals: 0, sampling_target: 0 } };
   if (players > 2) throw new ApiError(`Only spots between two players can be solved exactly, and ${players} are in at the start of this street`, 422);
   // The limit of time was for random deals. The exact engine knows when it has reached its target.
   return { ...config, solve: { ...config.solve, engine: 'exact', time: 0 } };
@@ -389,7 +402,8 @@ async function batchStatus(): Promise<PrecomputeStatus> {
         const d = await roker.details(j.name);
         const done = { iteration: d.steps, elapsedMs: d.seconds * 1000 };
         if (d.job) return j; // it has come back in the meantime
-        return d.error ? { ...j, ...done, state: 'failed', error: d.error } : { ...j, ...done, state: 'done' };
+        const trouble = d.error ?? d.warning;
+        return trouble ? { ...j, ...done, state: 'failed', error: trouble } : { ...j, ...done, state: 'done' };
       } catch (e) {
         if (e instanceof ApiError && e.status === 404) return { ...j, state: 'cancelled' };
         throw e;

@@ -4,6 +4,7 @@
 use super::*;
 use crate::betting::Action;
 use crate::cards::{COMBO_MASKS, NUM_COMBOS, cards_mask};
+use rayon::prelude::*;
 
 /// What each hand of a player expects at a node, with standard errors. There is one row per
 /// action for the player to act and a single one for anybody else.
@@ -20,7 +21,20 @@ pub struct Deviation {
     pub ev: Estimate,
     /// What the response gains on top.
     pub gain: Estimate,
+    /// Deals on which this was measured.
+    pub deals: u64,
 }
+
+/// Strategies in training that exploit the others, one per player. Every decision belongs to
+/// one player only, so a single table holds them all.
+pub struct Responses {
+    regrets: Table<f32>,
+    /// Deals behind each of them.
+    learned: [u64; MAX_PLAYERS],
+}
+
+/// Deals of a test before its result is looked at.
+const TEST_DEALS: u64 = 20_000;
 
 impl Solver {
     /// Probability that each player holds a combo and plays to a node, given the cards on the
@@ -95,54 +109,89 @@ impl Solver {
         Ok(result)
     }
 
-    /// Trains a response for one player against the others' average strategies until `stop`
-    /// says so (or for `deals`), then measures what it gains over the player's own average
-    /// strategy on `test_deals` new deals. No response within the abstraction can gain less
-    /// than this in expectation, so it is a lower bound on what the best one gains.
-    pub fn best_response(
-        &self,
-        hero: usize,
-        deals: u64,
-        test_deals: u64,
-        stop: &(dyn Fn() -> bool + Sync),
-    ) -> Result<Deviation, String> {
-        let regrets = Table::zeroed(self.regrets.as_slice().len(), true)?;
-        self.respond(hero, &regrets, deals, test_deals, stop)
+    /// Counter-strategies for all players as they are before any training, see [`Self::start_over`].
+    pub fn responses(&self) -> Result<Responses, String> {
+        let mut responses = Responses { regrets: Table::zeroed(self.regrets.len(), true)?, learned: [0; MAX_PLAYERS] };
+        self.start_over(&mut responses);
+        Ok(responses)
     }
 
-    fn respond<'a>(
-        &'a self,
-        hero: usize,
-        regrets: &'a Table<f32>,
-        deals: u64,
-        test_deals: u64,
-        stop: &(dyn Fn() -> bool + Sync),
-    ) -> Result<Deviation, String> {
-        let others = self.average();
-        let mut task =
-            Task { hero: StrategySource::Current(regrets), others, learn: Some(regrets), average: None, weights: [0.0; 2] };
-        self.for_deals(0..deals, self.options.seed ^ 0xBE57, &self.cards, task, stop, || (), |walker, d, _| {
+    /// Lets counter-strategies start from the solver's own regrets. These tell what has done best
+    /// against the others over all deals so far, which is not far from what does best against
+    /// their average strategies.
+    pub fn start_over(&self, responses: &mut Responses) {
+        const PART: usize = 1 << 16;
+        let (from, to) = (self.regrets.as_slice(), responses.regrets.as_mut_slice());
+        let copy = |(to, from): (&mut [f32], &[f32])| {
+            let known = from.iter().any(|&r| r != 0.0);
+            // Untouched memory is zero already and need not be claimed.
+            if known || to.iter().any(|&r| r != 0.0) {
+                to.copy_from_slice(from);
+            }
+            known
+        };
+        let known = self.pool.install(|| to.par_chunks_mut(PART).zip(from.par_chunks(PART)).map(copy).reduce(|| false, |a, b| a | b));
+        // There are no regrets if only the strategies were kept.
+        responses.learned = [if known { self.deals } else { 0 }; MAX_PLAYERS];
+    }
+
+    /// Trains the response of one player to the others' average strategies on so many more
+    /// deals, or until `stop` says so.
+    pub fn train(&self, responses: &mut Responses, hero: usize, deals: u64, stop: &(dyn Fn() -> bool + Sync)) {
+        let regrets = &responses.regrets;
+        let task = Task {
+            hero: StrategySource::Current(regrets),
+            others: self.average(),
+            learn: Some(regrets),
+            average: None,
+            weights: [0.0; 2],
+        };
+        let from = responses.learned[hero];
+        let range = from..from.saturating_add(deals);
+        let (end, _) = self.for_deals(range, self.options.seed ^ 0xBE57, &self.cards, task, stop, || (), |walker, d, _| {
             walker.task.weights = [(d + 1) as f32 * 1e-3, 0.0];
             walker.traverse(hero);
             // This can take minutes; let short questions about the solution go first.
             rayon::yield_local();
         });
-        task.learn = None;
-        let best = StrategySource::Best { regrets, otherwise: &self.sums };
-        let (_, parts) =
-            self.for_deals(0..test_deals, self.options.seed ^ 0x7E57, &self.cards, task, &|| false, Moments::default, |walker, _, m| {
-                // The hero tries every action either way, so with the same random numbers both
-                // strategies meet exactly the same cards and replies.
-                let rng = walker.rng.clone();
-                walker.task.hero = others;
-                let plain = walker.traverse(hero);
-                walker.rng = rng;
-                walker.task.hero = best;
-                let mut values = [0.0; MAX_PLAYERS];
-                (values[0], values[1]) = (plain, walker.traverse(hero) - plain);
-                m.add(&values);
-            });
-        let estimates = parts.into_iter().fold(Moments::default(), Moments::merge).estimates(2);
-        Ok(Deviation { ev: estimates[0], gain: estimates[1] })
+        responses.learned[hero] = end;
+    }
+
+    /// Measures what a response gains over the player's own average strategy, on new deals until
+    /// the result is good `enough` or `stop` says so. No response within the abstraction can gain
+    /// less than this in expectation, so it is a lower bound on what the best one gains.
+    pub fn test(
+        &self,
+        responses: &Responses,
+        hero: usize,
+        enough: &dyn Fn(&Deviation) -> bool,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Deviation {
+        let others = self.average();
+        let best = StrategySource::Best { regrets: &responses.regrets, otherwise: &self.sums };
+        let task = Task { hero: others, others, learn: None, average: None, weights: [0.0; 2] };
+        let (mut at, mut moments) = (0, Moments::default());
+        loop {
+            let (end, parts) =
+                self.for_deals(at..at + TEST_DEALS, self.options.seed ^ 0x7E57, &self.cards, task, stop, Moments::default, |walker, _, m| {
+                    // The hero tries every action either way, so with the same random numbers both
+                    // strategies meet exactly the same cards and replies.
+                    let rng = walker.rng.clone();
+                    walker.task.hero = others;
+                    let plain = walker.traverse(hero);
+                    walker.rng = rng;
+                    walker.task.hero = best;
+                    let mut values = [0.0; MAX_PLAYERS];
+                    (values[0], values[1]) = (plain, walker.traverse(hero) - plain);
+                    m.add(&values);
+                });
+            at = end;
+            moments = parts.into_iter().fold(moments, Moments::merge);
+            let estimates = moments.estimates(2);
+            let deviation = Deviation { ev: estimates[0], gain: estimates[1], deals: at };
+            if stop() || enough(&deviation) {
+                return deviation;
+            }
+        }
     }
 }

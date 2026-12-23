@@ -75,7 +75,8 @@ export type Engine = 'auto' | 'exact' | 'sampling';
 
 export interface SolveConfig {
   engine: Engine;
-  target: number;
+  target: number; // % of the pot, for the exact engine
+  sampling_target: number; // the same for the sampling engine; 0: do not look
   max_iterations: number;
   max_deals: number;
   time: number;
@@ -138,6 +139,7 @@ export interface JobInfo {
   step_limit: number | null;
   target: number | null; // % of the pot
   exploitability: number | null;
+  expected_end: number | null; // seconds at which a sampled solve will probably reach its target
   engine: Kind | null;
   nodes: number | null;
   table_bytes: number | null;
@@ -147,6 +149,7 @@ export interface Gains {
   steps: number;
   gain: number[];
   gain_error: number[];
+  pot?: number; // what it is worth at the start, in the unit of the gains
 }
 
 export interface Entry {
@@ -165,7 +168,7 @@ export interface Entry {
   gains: Gains | null;
   job: JobInfo | null;
   error: string | null;
-  test_error: string | null; // of the last check, not of the solve
+  warning: string | null; // why it could not be checked or go on; what is saved is as good as before
   config: Config | null; // null: the file cannot be read
 }
 

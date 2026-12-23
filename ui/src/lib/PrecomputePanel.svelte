@@ -30,6 +30,7 @@
   let playersText = $state('');
   let stacksText = $state('');
   let minutesText = $state('');
+  let targetText = $state('');
   let force = $state(false);
   let message = $state('');
   let error = $state('');
@@ -39,6 +40,7 @@
   const playerList = $derived([...new Set(parseList(playersText, (x) => Number.isInteger(x) && x >= 2 && x <= 9))]);
   const stackList = $derived([...new Set(parseList(stacksText, (x) => x > 0 && x <= 100000))]);
   const minutes = $derived(Number(minutesText) > 0 ? Number(minutesText) : null);
+  const target = $derived(Number(targetText) > 0 ? Number(targetText) : null);
 
   // Expanded here, to show what will be solved.
   const jobs = $derived.by(() => {
@@ -56,6 +58,7 @@
             table.stacks = table.stacks.map(() => stack * bb);
           }
           if (minutes) config.solve.time = minutes * 60;
+          if (target) config.solve.target = config.solve.sampling_target = target;
           out.push({ label: nameOf(config), config: complete(config), force });
         }
       }
@@ -126,10 +129,11 @@
   </div>
 
   <div class="sub">2 · Variations <span class="hint">(optional, comma separated)</span></div>
-  <div class="grid3">
+  <div class="grid4">
     <label>Players, of whole hands <input bind:value={playersText} placeholder="e.g. 2, 3, 6" /></label>
     <label>Stacks (bb) <input bind:value={stacksText} placeholder="e.g. 12, 15, 20" /></label>
     <label>Time limit (minutes) <input bind:value={minutesText} placeholder="as they are" /></label>
+    <label>Stop when exploitable for (% of the pot) <input bind:value={targetText} placeholder="as they are" /></label>
   </div>
   <label class="check"><input type="checkbox" bind:checked={force} /> Solve again <span class="hint">what is already solved, instead of taking or continuing the saved solve</span></label>
 
@@ -194,8 +198,8 @@
   .src input, label.check input { width: auto; margin: 0; }
   label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
   label.check { flex-direction: row; align-items: center; gap: 6px; color: var(--text); }
-  .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-  .grid3 input { min-width: 0; width: 100%; box-sizing: border-box; }
+  .grid4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; align-items: end; }
+  .grid4 input { min-width: 0; width: 100%; box-sizing: border-box; }
   .queue-row { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
   .queue-row button { white-space: nowrap; flex-shrink: 0; }
   .small { font-size: 11px; }

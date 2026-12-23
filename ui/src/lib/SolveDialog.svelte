@@ -7,7 +7,7 @@
   import PrecomputePanel from './PrecomputePanel.svelte';
   import Term from './Term.svelte';
   import { help, openGlossary } from './help.svelte';
-  import { accuracyText, exploitText, fmtBytes, fmtDuration, fmtIters, pct } from './poker';
+  import { accuracyText, exploitText, lossText, fmtBytes, fmtDuration, fmtIters, pct } from './poker';
   import SolveForm from './settings/SolveForm.svelte';
   import { draft } from './settings/draft.svelte';
   import { checkAccuracy, stop } from './solver.svelte';
@@ -34,6 +34,7 @@
   // ---- The solve on the pages behind ----
   const running = $derived(status?.state === 'running');
   const exploit = $derived(exploitText(status));
+  const goal = $derived(running ? lossText(status?.target, status) : '');
   // A solve with random deals does not know how good it is, but it can be checked once it is done.
   const accuracy = $derived(status?.accuracy ?? null);
   const checking = $derived(accuracy?.state === 'running');
@@ -116,19 +117,18 @@
             <span>{status.tree.nodes} <Term id="tree" side="above">nodes</Term></span>
             <span><Term id="cfr" side="above">{status.tree.algorithm}</Term>, <Term id="buckets" side="above">{status.tree.abstraction}</Term></span>
           {/if}
-          {#if exploit}<span><Term id="exploitability" side="above">Exploitability</Term>: {exploit}</span>{/if}
-          {#if checkable}
+          {#if exploit || goal || checkable}
             <span title={checked ? 'What each player could win more if the others went on playing this solve' : ''}>
               <Term id="exploitability" side="above">Exploitability</Term>:
-              {#if checked}at least <b>{checked.average}</b> ({checked.seats})
-              {:else if checking}checking {pct(accuracy!.progress, 0)}
-              {:else}not measured{/if}
+              {#if checking}checking {pct(accuracy!.progress, 0)}
+              {:else if checked}at least <b>{checked.average}</b> ({checked.seats})
+              {:else}{exploit || 'not measured'}{/if}{#if goal}, ends at {goal}{/if}
             </span>
-            {#if !checking}
-              <button class="small" onclick={() => act(checkAccuracy)} title="Measures how far this solve is from equilibrium. Takes ten seconds per player.">
-                {checked ? 'Check again' : 'Check accuracy'}
-              </button>
-            {/if}
+          {/if}
+          {#if checkable && !checking}
+            <button class="small" onclick={() => act(checkAccuracy)} title="Measures how far this solve is from equilibrium. Takes ten seconds per player.">
+              {checked || exploit ? 'Check again' : 'Check accuracy'}
+            </button>
           {/if}
         </div>
         {#if problem || accuracy?.error}<div class="error">{problem || accuracy?.error}</div>{/if}

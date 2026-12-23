@@ -31,8 +31,9 @@ pub fn progress(s: &Solution) -> String {
     let time = time(s.seconds);
     let last = s.history.iter().rev().find(|p| p.exploitability.is_some());
     match (&s.solver, last) {
-        (Solver::Sampling(_), _) => {
-            format!("{time:>8}  {steps:>8} deals  {}/s", count((s.steps() as f64 / s.seconds.max(1e-3)) as u64))
+        (Solver::Sampling(_), last) => {
+            let known = last.and_then(|p| Some(format!("  exploitability {:.3}% of the pot (after {} deals)", p.exploitability?, count(p.steps))));
+            format!("{time:>8}  {steps:>8} deals  {}/s{}", count((s.steps() as f64 / s.seconds.max(1e-3)) as u64), known.unwrap_or_default())
         }
         (_, Some(Progress { exploitability: Some(e), steps: at, .. })) => {
             format!("{time:>8}  iteration {steps:<6} exploitability {e:.3}% of the pot (iteration {at})")
@@ -75,7 +76,7 @@ pub fn header(h: &Header, size: u64) {
         if h.resumable { "" } else { ", strategies only" }
     );
     if let Some(r) = &h.result {
-        if let Some(e) = r.exploitability {
+        if let Some(e) = h.history.iter().rev().find_map(|p| p.exploitability) {
             say!("exploitability {e:.3}% of the pot");
         }
         say!("EV: {}", r.ev.iter().map(|e| format!("{e:.4}")).collect::<Vec<_>>().join(", "));

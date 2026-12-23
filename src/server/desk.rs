@@ -1,6 +1,7 @@
 //! The solves in a folder, and the work on them: one thread carries out one job after the other,
 //! while anybody may look at any solve, including the one that is running.
 
+use crate::accuracy::Checker;
 use crate::config::Config;
 use crate::solve::{Kind, Limits, Progress, Solution, Solver};
 use crate::store::{EXTENSION, Header};
@@ -59,9 +60,11 @@ pub struct Live {
     /// Seconds at which the solve ends, unless something else ends it.
     pub time_limit: Option<f64>,
     pub step_limit: Option<u64>,
-    /// Exploitability in percent of the pot at which it ends (exact engine).
+    /// Exploitability in percent of the pot at which it ends.
     pub target: Option<f64>,
     pub exploitability: Option<f64>,
+    /// Seconds at which the target will probably be reached (sampling engine).
+    pub expected_end: Option<f64>,
     pub engine: Option<Kind>,
     pub nodes: Option<u64>,
     pub table_bytes: Option<u64>,
@@ -90,6 +93,7 @@ impl Job {
             step_limit: None,
             target: None,
             exploitability: None,
+            expected_end: None,
             engine: None,
             nodes: None,
             table_bytes: None,
@@ -123,7 +127,7 @@ impl Job {
         let mut live = lock(&self.live);
         let (seconds, steps) = (s.seconds - live.seconds, s.steps().saturating_sub(live.steps));
         // Slices are cut short when somebody wants to look at the solve, so average over a few.
-        if live.steps > 0 && seconds > 0.0 {
+        if live.steps > 0 && seconds > 0.0 && steps > 0 {
             let now = steps as f64 / seconds;
             let share = (seconds / 2.0).min(1.0);
             live.rate = if live.rate > 0.0 { live.rate + (now - live.rate) * share } else { now };
@@ -133,11 +137,14 @@ impl Job {
         live.steps = s.steps();
         live.time_limit = seconds.is_finite().then_some(seconds);
         live.step_limit = (steps < u64::MAX).then_some(steps);
-        live.target = (!matches!(s.solver, Solver::Sampling(_))).then_some(target);
+        live.target = (target > 0.0 || !matches!(s.solver, Solver::Sampling(_))).then_some(target);
+        live.expected_end = s.expected_end();
         live.exploitability = s.history.iter().rev().find_map(|p| p.exploitability);
         live.engine = Some(s.kind());
         live.nodes = Some(s.tree.nodes.len() as u64);
-        live.table_bytes = Some(s.table_bytes() as u64);
+        // Looking for the target takes a third table, see accuracy::Checker.
+        let looks = target > 0.0 && matches!(s.solver, Solver::Sampling(_));
+        live.table_bytes = Some(s.table_bytes() as u64 / 2 * if looks { 3 } else { 2 });
         live.history.clone_from(&s.history);
     }
 }
@@ -192,8 +199,6 @@ impl Open {
 pub struct Failure {
     pub config: Config,
     pub message: String,
-    /// It was only a test, so what is stored is as good as before.
-    pub tested: bool,
 }
 
 #[derive(Default)]
@@ -522,8 +527,7 @@ impl Desk {
                 (self.log)(&format!("{}: {message}", job.name));
                 // Whatever is in memory may be half done.
                 state.open.retain(|o| o.name != job.name);
-                let tested = matches!(job.task, Task::Test { .. });
-                state.failures.insert(job.name.clone(), Failure { config: job.config.clone(), message, tested });
+                state.failures.insert(job.name.clone(), Failure { config: job.config.clone(), message });
             }
         }
     }
@@ -570,12 +574,9 @@ impl Desk {
         }
 
         if let Task::Continue { seconds, target, steps } = job.task {
-            let mut solution = open.write()?;
-            solution.go_on(seconds, steps);
-            if let Some(target) = target {
-                solution.limits.target = target;
-            }
+            open.write()?.go_on(seconds, target, steps);
         }
+        let mut checker = Checker::new(&*open.read()?)?;
         job.update(&*open.read()?);
         // What was said about getting ready is over.
         job.note("");
@@ -584,12 +585,28 @@ impl Desk {
         let every = Duration::from_secs_f64(job.config.solve.checkpoint.min(1e9));
         let mut saved = Instant::now();
         let finish = loop {
-            let finish = {
+            let mut finish = {
                 let mut solution = open.write()?;
                 let finish = solution.advance(SLICE, &|| job.stopped() || open.wanted());
                 job.update(&solution);
                 finish
             };
+            // Others may go on looking at the solve while its strategies are tested.
+            if let Some(checker) = &mut checker
+                && !job.stopped()
+                && checker.due(&*open.read()?)
+            {
+                let before = job.live().note;
+                job.note("finding out how exploitable it is");
+                let found = checker.check(&*open.read()?, &|| job.stopped());
+                job.note(&before);
+                if let Some(found) = found {
+                    let mut solution = open.write()?;
+                    solution.note(found);
+                    job.update(&solution);
+                    finish = solution.reached();
+                }
+            }
             if finish.is_some() || job.stopped() {
                 break finish;
             }
@@ -606,6 +623,7 @@ impl Desk {
                 saved = Instant::now();
             }
         };
+        drop(checker);
         job.enter(Phase::Saving);
         if open.read()?.steps() == 0 {
             say("stopped before it began");
@@ -805,10 +823,32 @@ mod tests {
             let before = steps();
             assert!(before >= first && before < then, "{name}: {before}");
             desk.resume(name, Task::Continue { seconds: None, target: None, steps: Some(then) }).unwrap();
-            // Without a time limit, which the sampling engine otherwise has.
+            // Without a time limit, which the sampling engine has if there is no other.
             wait("the rest is done", || desk.jobs().is_empty());
             assert!(steps() >= then && steps() < then + first, "{name}: {}", steps());
         }
+    }
+
+    #[test]
+    fn sampled_solves_go_on_to_a_target() {
+        let folder = Folder::new("target");
+        let desk = folder.desk();
+        let solve = "[solve]\nengine = \"sampling\"\nsampling_target = 4\nthreads = 4\n[abstraction]\nriver = 20\n";
+        desk.start("a", config(&format!("{TURN}{solve}")), false).unwrap();
+        wait("the target is reached", || desk.jobs().is_empty());
+        let found = || desk.find("a").unwrap();
+        let quality = || found().header.unwrap().history.iter().rev().find_map(|p| p.exploitability).unwrap();
+        assert!(found().failure.is_none() && quality() <= 4.0);
+        let steps = || found().header.unwrap().steps;
+        // It is as good as that already.
+        let before = steps();
+        desk.resume("a", Task::Continue { seconds: None, target: Some(4.0), steps: None }).unwrap();
+        wait("it notices", || desk.jobs().is_empty());
+        assert_eq!(steps(), before);
+        let better = quality() * 0.7;
+        desk.resume("a", Task::Continue { seconds: None, target: Some(better), steps: None }).unwrap();
+        wait("the next target is reached", || desk.jobs().is_empty());
+        assert!(quality() <= better && steps() > before, "{} after {} steps, {better} wanted", quality(), steps());
     }
 
     #[test]
@@ -836,7 +876,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_tests_do_not_count_against_the_solve() {
+    fn old_failures_go_with_the_old_name() {
         let folder = Folder::new("untested");
         let desk = folder.desk();
         desk.start("a", config(PUSH_FOLD), false).unwrap();
@@ -847,7 +887,7 @@ mod tests {
         desk.resume("a", Task::Test { seconds: 0.1 }).unwrap();
         wait("the test fails", || desk.jobs().is_empty());
         let found = desk.find("a").unwrap();
-        assert!(found.header.is_some() && found.failure.unwrap().tested);
+        assert!(found.header.is_some() && found.failure.is_some());
         desk.rename("a", "b").unwrap();
         assert_eq!(desk.list().unwrap().iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["b"]);
     }

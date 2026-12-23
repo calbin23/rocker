@@ -3,7 +3,7 @@ import { newTable, resizeSeats, tableForm } from '../poker';
 import { isTable, tableSettings } from '../hand';
 import { streetsOf } from '../quiz';
 import { NEW_GAME, NEW_SPOT, setStart, startOf } from '../settings/setup';
-import { describeConfig, freeName, nameOf, seatsOf, spotKey } from './settings';
+import { describeConfig, freeName, lossUnit, nameOf, seatsOf, spotKey } from './settings';
 import type { Config } from './wire';
 
 const base = { preflop: { limp: 'sb', max_flop_players: 3 }, postflop: {}, abstraction: {}, solve: { time: 60 } };
@@ -108,4 +108,12 @@ test('names can be names of files', () => {
   const long = freeName('·'.repeat(100), new Set(['·'.repeat(60)]));
   expect(new TextEncoder().encode(long).length).toBeLessThanOrEqual(120);
   expect(long.endsWith(' (2)')).toBe(true);
+});
+
+test('exploitability is told in bb/100 for whole hands, else in % of the pot', () => {
+  const game = { stacks: [3000, 1500, 1500, 800], blinds: [50, 100] as [number, number], ante: 10, bb_ante: 100 };
+  // 1.5 + 0.4 + 1 bb are in the middle. 1% of that per hand is 2.9 bb in 100 hands.
+  expect(lossUnit(config({ game }))).toEqual({ unit: 'bb/100', rate: 2.9 });
+  expect(lossUnit(config({ game, icm: { payouts: [1], others: [], field: [], bounties: [] } })).rate).toBe(1);
+  expect(lossUnit(config({ spot: NEW_SPOT }))).toEqual({ unit: '% of the pot', rate: 1 });
 });

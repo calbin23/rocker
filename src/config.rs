@@ -229,9 +229,13 @@ pub struct SolveConfig {
     pub target: f64,
     /// Upper limit on iterations (exact engine).
     pub max_iterations: u32,
+    /// The same as `target` for the sampling engine, which has to train counter-strategies now
+    /// and then to find out; 0 means that it does not.
+    pub sampling_target: f64,
     /// Upper limit on random deals (sampling engine); 0 means none.
     pub max_deals: u64,
-    /// Time limit in seconds; 0 means none for the exact engine and five minutes for sampling.
+    /// Time limit in seconds; 0 means none, or five minutes for the sampling engine if nothing
+    /// else tells it when to stop.
     pub time: f64,
     /// Worker threads; 0 uses every logical core.
     pub threads: usize,
@@ -305,6 +309,7 @@ impl Default for SolveConfig {
             engine: Engine::Auto,
             target: 0.3,
             max_iterations: 1000,
+            sampling_target: 0.0,
             max_deals: 0,
             time: 0.0,
             threads: 0,
@@ -538,8 +543,8 @@ impl Config {
             }
         }
         let s = &self.solve;
-        if !(s.target >= 0.0 && s.time >= 0.0 && s.checkpoint >= 0.0 && s.max_memory >= 0.0) {
-            return Err("[solve] target, time, checkpoint and max_memory cannot be negative".into());
+        if !(s.target >= 0.0 && s.sampling_target >= 0.0 && s.time >= 0.0 && s.checkpoint >= 0.0 && s.max_memory >= 0.0) {
+            return Err("[solve] targets, time, checkpoint and max_memory cannot be negative".into());
         }
         Ok(())
     }

@@ -1,6 +1,7 @@
 //! Running solves from the command line.
 
 use super::{duration, note, read_config, show};
+use roker::accuracy::{self, Checker};
 use roker::solve::{Finish, Solution, Solver};
 use roker::store::EXTENSION;
 use std::io::IsTerminal;
@@ -25,7 +26,7 @@ pub struct Options {
     /// Time limit, e.g. 90s, 10m or 1.5h. When going on, this much is added
     #[arg(long, value_parser = duration)]
     time: Option<Duration>,
-    /// Stop at this exploitability in percent of the pot (exact engine)
+    /// Stop at this exploitability in percent of the pot. Without a time limit, it goes on until then
     #[arg(long)]
     target: Option<f64>,
     /// Limit of iterations (exact engine) or deals (sampling engine) in total
@@ -70,16 +71,13 @@ pub fn run(options: Options) -> Result<(), String> {
             config.solve.threads = threads;
         }
         if let Some(target) = options.target {
-            config.solve.target = target;
+            (config.solve.target, config.solve.sampling_target) = (target, target);
         }
         Solution::new(&config, &note)?
     };
     if resume {
         // Limits that have been reached would end the solve at once.
-        solution.go_on(options.time.map(|t| t.as_secs_f64()), None);
-    }
-    if let Some(target) = options.target {
-        solution.limits.target = target;
+        solution.go_on(options.time.map(|t| t.as_secs_f64()), options.target, options.steps);
     }
     if let Some(steps) = options.steps {
         solution.limits.steps = steps;
@@ -117,8 +115,9 @@ pub fn run(options: Options) -> Result<(), String> {
     let mut saved = Instant::now();
     let mut reported = Instant::now();
     let mut shown = 0;
+    let mut checker = Checker::new(&solution)?;
     let finish = loop {
-        let finish = solution.advance(Duration::from_secs(1), &stopped);
+        let finish = accuracy::advance(&mut solution, &mut checker, Duration::from_secs(1), &stopped);
         if finish.is_some() || stopped() {
             break finish;
         }
@@ -136,6 +135,7 @@ pub fn run(options: Options) -> Result<(), String> {
             saved = Instant::now();
         }
     };
+    drop(checker);
     solution.check();
     if live {
         put!("\r\x1b[2K");
@@ -166,7 +166,7 @@ pub fn verify(solution: &Solution, time: Duration) -> Result<(), String> {
     let sampling = matches!(solution.solver, Solver::Sampling(_));
     say!("{}", Solution::title(&solution.config));
     if sampling {
-        say!("training a counter-strategy per player; the true gain can be a little larger");
+        say!("training a counter-strategy per player; the true gain is larger, up to twice as much in tests");
     }
     let g = solution.measure_gains(time, &|| false)?;
     say!("\n{:<8} {:>18} {:>22}", "", format!("EV ({unit})"), "gain by deviating");

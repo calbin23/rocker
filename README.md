@@ -48,6 +48,8 @@ roker serve                        # then open http://localhost:8118
   players and stacks. Settings can be kept under a name. A solve can end before the flop, which makes
   it much smaller and faster. Solves are named after their settings, such as *6-max 100bb, preflop
   only, open 2.5bb*.
+- **Stop when exploitable for** ends a solve once it is as good as you ask for, instead of after some
+  time. See [solving until it is good enough](#solving-until-it-is-good-enough).
 - **Solve this spot exactly**, next to the actions in Study, takes a spot between two players out of
   a solve that groups hands, and gives it to the exact engine. If that has been done already, the
   button opens the result. See [refining a spot](#refining-a-spot).
@@ -73,7 +75,7 @@ the server and stores the solve that is running.
 
 | Command | What it does |
 | --- | --- |
-| `solve FILE` | Solves a configuration (`.toml`) or goes on with a stored solve (`.rkr`). `--time 10m`, `--target 0.2`, `--steps N` and `--threads N` set limits, `--compact` keeps only the strategies. |
+| `solve FILE` | Solves a configuration (`.toml`) or goes on with a stored solve (`.rkr`). `--time 10m`, `--target 0.5` (percent of the pot), `--steps N` and `--threads N` set limits, `--compact` keeps only the strategies. |
 | `view FILE LINE` | Strategy, values and equities after a line of play. `--board` gives the cards dealt since the start, `--hand` lists single combinations, `--runouts` and `--flops` compare all next cards or flops, `--json` prints everything. |
 | `verify FILE` | Measures how much each player could still gain by deviating. |
 | `spot FILE LINE` | Writes a point of a solve as a configuration of its own, to solve it again with more bet sizes or exactly. |
@@ -137,9 +139,31 @@ the pot on every street until all-in (`geo`), and `allin`.
 | `[icm]` | `payouts`, `others` (stacks at other tables), `field` (`[[100, 25]]` for 100 more players with 25 each), `bounties` (paid at once for knocking out each player) |
 | `[rake]` | `percent`, `cap` (none), `no_flop_no_drop` (true) |
 | `[abstraction]` | Hand groups on `flop`, `turn` and `river` for the sampling engine (1024, 512 and 256 preflop; 512 made for the board in a spot, where 0 keeps all hands apart) |
-| `[solve]` | `engine` (`"auto"`, `"exact"`, `"sampling"`), `target` (0.3 percent of the pot, exact engine), `time` in seconds (5 minutes for the sampling engine), `max_iterations` (1000), `max_deals`, `threads` (all), `max_memory` in GiB (85% of what is free), `checkpoint` (saves every 300 seconds), `compress` (16-bit tables, chosen by the target), `seed` |
+| `[solve]` | `engine` (`"auto"`, `"exact"`, `"sampling"`), `target` (0.3 percent of the pot, exact engine), `sampling_target` (the same for the sampling engine; none), `time` in seconds (5 minutes for the sampling engine if it has no other limit), `max_iterations` (1000), `max_deals`, `threads` (all), `max_memory` in GiB (85% of what is free), `checkpoint` (saves every 300 seconds), `compress` (16-bit tables, chosen by the target), `seed` |
 
 Amounts may be in any unit as long as it is the same throughout; results are in big blinds.
+
+### Solving until it is good enough
+
+How good a solve is can be told by its exploitability: what the players could gain on average by
+deviating while the others stick to their strategies. The exact engine knows it and stops at
+`target`. The sampling engine stops at `sampling_target` if there is one, and `--target` sets both:
+
+```sh
+roker solve heads-up.toml --target 2 # percent of the pot: 0.03 bb per hand, or 3 bb/100
+roker solve heads-up.rkr --target 1  # goes on from there
+```
+
+Both a target and a time limit end a solve with whichever comes first. With a target alone it goes
+on until it gets there, or until it is stopped. Half the exploitability takes about four times as
+long, and with three or more players there is no guarantee to get anywhere near zero.
+
+The sampling engine has to find out how good it is. At growing intervals it trains a
+counter-strategy for every player and measures what these gain; before it believes that it is done,
+it trains them longer. This takes about a tenth of the time, up to a third more for the last check,
+and half as much memory again. The result is a lower bound: in tests, the exploitability was 1.2 to
+2 times as high, more so with more players. So ask for about half of what you need. A longer check
+with `roker verify` finds more.
 
 ### Memory
 
@@ -197,8 +221,7 @@ Measured on a Ryzen 5 3600X (6 cores, 12 threads, 16 GB).
 | [Nine-handed](examples/nine-max.toml), 14 to 60bb | 1.28 million nodes | 49,000 |
 
 Every deal updates all hands of all players. Push or fold is within 0.0001 bb of equilibrium after
-ten seconds. Against the heads-up example, counter-strategies trained by `roker verify` gain 0.04 bb
-per hand after 30 seconds of solving and 0.02 bb after five minutes. Full tables need longer.
+ten seconds. Full tables need much longer than the heads-up example.
 
 The weighting of iterations was chosen by experiment. These are the distances from equilibrium
 in percent of the pot, as geometric means over 15 turn spots:

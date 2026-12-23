@@ -9,6 +9,20 @@ export const seatsOf = (players: number, preflop: boolean): number[] => actingOr
 
 export const bigBlind = (c: Config): number => c.game?.blinds[1] ?? c.spot!.big_blind;
 
+/** What is in the middle when the first player acts, in big blinds. */
+export function firstPot(c: Config): number {
+  if (c.spot) return c.spot.pot / c.spot.big_blind;
+  const { blinds, ante, bb_ante, stacks } = c.game!;
+  return (blinds[0] + blinds[1] + ante * stacks.length + bb_ante) / blinds[1];
+}
+
+/**
+ * How exploitability is told: roker counts in % of the pot, which says little before the flop, where players
+ * think in big blinds per 100 hands. `rate`: how many of the unit are 1% of the pot.
+ */
+export const lossUnit = (c: Config): { unit: string; rate: number } =>
+  c.game && !c.icm ? { unit: 'bb/100', rate: firstPot(c) } : { unit: '% of the pot', rate: 1 };
+
 export function describeConfig(c: Config): StoredConfig {
   const bb = bigBlind(c);
   const list = c.game?.stacks ?? c.spot!.stacks;
@@ -29,6 +43,7 @@ export function describeConfig(c: Config): StoredConfig {
     stacks: seated(list.map((x) => x / bb)),
     board: splitCards(c.spot?.board ?? '').join(''),
     pot: (c.spot?.pot ?? 0) / bb,
+    firstPot: firstPot(c),
     allowLimp: c.preflop.limp === 'all' ? true : c.game && c.preflop.limp === 'sb' ? 'sb' : false,
     positions: c.spot ? seated(seatNames(c.spot)) : positionLabels(players),
     ...(c.game && c.preflop.only ? { preflopOnly: true } : {}),

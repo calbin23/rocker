@@ -22,7 +22,7 @@ use crate::tree::{NodeKind, Tree};
 pub use deal::{CardModel, Grouping};
 use outcomes::Outcomes;
 pub use persist::Strategies;
-pub use query::{Deviation, Values};
+pub use query::{Deviation, Responses, Values};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use walk::{MAX_ACTIONS, MAX_RUNS, Task, Walker};

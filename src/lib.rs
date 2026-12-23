@@ -1,6 +1,7 @@
 //! Roker: a no-limit hold'em equilibrium solver for 2-9 players.
 
 pub mod abstraction;
+pub mod accuracy;
 pub mod betting;
 pub mod cards;
 pub mod category;

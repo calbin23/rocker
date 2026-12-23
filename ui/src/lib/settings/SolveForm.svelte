@@ -3,7 +3,7 @@
   import { onMount } from 'svelte';
   import { aborted, reason, roker } from '../roker/wire';
   import { STREETS } from './cards';
-  import { freeName, nameOf } from '../roker/settings';
+  import { freeName, lossUnit, nameOf } from '../roker/settings';
   import { draft } from './draft.svelte';
   import { bytes, capital, count } from './format';
   import { deletePreset, loadSavedPresets, savePreset, type SavedPreset } from './saved';
@@ -647,6 +647,7 @@
 
       {#if true}
         {const run = $derived(config.solve)}
+        {const loss = $derived(lossUnit(config))}
         <fieldset class="panel">
           <legend>Solver</legend>
           <div class="row">
@@ -665,14 +666,27 @@
                 value={run.target}
                 onchange={(v) => (run.target = v ?? 0.3)}
               />
+            {:else}
+              <NumberInput
+                label="Stop when exploitable for"
+                unit={loss.unit}
+                optional="not checked"
+                value={run.sampling_target ? run.sampling_target * loss.rate : undefined}
+                onchange={(v) => (run.sampling_target = (v ?? 0) / loss.rate)}
+                hint={!run.sampling_target ? 'Checks now and then how good it is, and ends once it is good enough'
+                  : players.length > 2 ? 'Half as much takes about four times as long. With three or more players it may never get there'
+                  : 'Half as much takes about four times as long'}
+              />
             {/if}
             <NumberInput
               label="Time limit"
               unit="minutes"
-              optional={exact ? 'none' : '5'}
+              optional={exact || run.sampling_target ? 'none' : '5'}
               value={run.time > 0 ? run.time / 60 : undefined}
               onchange={(v) => (run.time = (v ?? 0) * 60)}
-              hint={exact ? '' : start === 'preflop' ? 'Half a minute is plenty' : 'Longer is better; it can be continued later'}
+              hint={exact ? ''
+                : run.sampling_target ? (run.time > 0 ? 'It ends with whichever comes first' : 'It goes on until it is that good, or until you stop it')
+                : start === 'preflop' ? 'Half a minute is plenty' : 'Longer is better; it can be continued later'}
             />
           </div>
           <details>

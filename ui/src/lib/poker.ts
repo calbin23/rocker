@@ -155,21 +155,31 @@ export function tableForm(c: StoredConfig, units: BlindUnits): TableForm {
   };
 }
 
-/** Distance to the equilibrium: % of the starting pot, preflop bb per 100 hands. '' if it is not measured. */
+/** Whole hands for chips are measured in bb per 100 hands: so many are 1% of the pot. null: % of the pot it is. */
+const per100 = (status: StatusResponse | null): number | null =>
+  status?.config && status.unit !== 'prize' && !status.config.pot ? status.config.firstPot : null;
+
+/** Distance to the equilibrium, from % of the starting pot: that, or before the flop bb per 100 hands. '' if it is not known. */
+export function lossText(percent: number | null | undefined, status: StatusResponse | null, digits = 3): string {
+  if (percent == null) return '';
+  const rate = per100(status), value = percent * (rate ?? 1);
+  return `${value < 10 ** -digits ? `< ${10 ** -digits}` : num(value, digits)}${rate === null ? '% of the pot' : ' bb/100'}`;
+}
+
+const sampled = (status: StatusResponse | null): boolean => !!status?.tree && !status.tree.algorithm.startsWith('exact');
+
+/** How far the strategies of a solve were from equilibrium when that was last measured. Random deals only give a lower bound. */
 export function exploitText(status: StatusResponse | null): string {
-  const x = status?.exploitability;
-  if (x == null) return '';
-  const pot = status?.config?.pot ?? 0;
-  const value = pot > 0 ? (x / pot) * 100 : x * 100;
-  return `${value < 0.001 ? '< 0.001' : num(value, 3)}${pot > 0 ? '% of the pot' : ' bb/100'}`;
+  const text = lossText(status?.exploitability, status, sampled(status) ? 2 : 3);
+  return text && sampled(status) ? `at least ${text}` : text;
 }
 
 /** The same for a sampled solve that was checked: the average over the seats, and each of them. null before there are numbers. */
 export function accuracyText(status: StatusResponse | null): { average: string; seats: string } | null {
   const a = status?.accuracy;
   if (!a || a.gain == null) return null;
-  // Prize money compares neither with the pot nor with big blinds.
-  const prizes = status!.unit === 'prize', pot = prizes ? 0 : (status!.config?.pot ?? 0);
+  // Prize money compares with what the pot is worth in it. Older checks did not note that.
+  const prizes = status!.unit === 'prize' && !a.pot, pot = status!.unit === 'prize' ? (a.pot ?? 0) : (status!.config?.pot ?? 0);
   const unit = prizes ? ' of prize money in 100 hands' : pot > 0 ? '% of the pot' : ' bb/100';
   const value = (x: number) => (pot > 0 ? (x / pot) * 100 : x * 100);
   const text = (x: number) => (value(x) < 0.01 ? '< 0.01' : num(value(x), 2));

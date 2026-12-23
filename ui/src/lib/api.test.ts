@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { TooLarge, api } from './api';
+import type { TableSolve } from './hand';
 import { nameOf } from './roker/settings';
 import { roker, type Checked, type Config, type Entry, type Status } from './roker/wire';
 import type { NodeResponse } from './types';
@@ -13,7 +14,7 @@ const config = (players = 2, postflop = {}): Config => ({
   preflop: {} as Config['preflop'],
   postflop: { bet: ['33%'], raise: ['60%'], max_raises: 1, allin_threshold: 0.67, allin_spr: 1.5, ...sizes, ...postflop },
   abstraction: {},
-  solve: { engine: 'auto', target: 0.3, max_iterations: 1000, max_deals: 0, time: 1800, threads: 0, checkpoint: 300, max_memory: 0, seed: 1 },
+  solve: { engine: 'auto', target: 0.3, sampling_target: 0, max_iterations: 1000, max_deals: 0, time: 1800, threads: 0, checkpoint: 300, max_memory: 0, seed: 1 },
 });
 
 // Raise, call, a flop, check, and the other player has to act.
@@ -24,7 +25,7 @@ const node = {
 
 const entry = (name: string, c: Config, more: Partial<Entry> = {}): Entry => ({
   name, title: '', players: [], unit: 'bb', engine: 'exact16', resumable: false, steps: 100, seconds: 10, saved: 1, size: 1, nodes: 1,
-  exploitability: 0.29, gains: null, job: null, error: null, test_error: null, config: c, ...more,
+  exploitability: 0.29, gains: null, job: null, error: null, warning: null, config: c, ...more,
 });
 
 let stored: Entry[], queue: string[], fits: boolean;
@@ -112,10 +113,34 @@ test('a flop with three players is solved with random deals', async () => {
 });
 
 test('a check that did not work out leaves the solve as it is', async () => {
-  const solved = entry('hand', config(3), { engine: 'sampling', steps: 1e9, seconds: 1e9, test_error: 'no room' });
+  const solved = entry('hand', config(3), { engine: 'sampling', steps: 1e9, seconds: 1e9, warning: 'no room' });
   vi.spyOn(roker, 'details').mockResolvedValue({ ...solved, result: null });
   await api.libraryLoad('hand');
   const status = await api.status();
   expect([status.state, status.error]).toEqual(['done', '']);
   expect(status.accuracy).toMatchObject({ state: 'error', error: 'no room', gain: null });
+});
+
+test('sampled solves go on to the target of their settings', async () => {
+  const wanted = { ...config(3), solve: { ...config().solve, engine: 'sampling' as const, sampling_target: 1, time: 0 } };
+  const have = (exploitability: number | null) => (stored = [entry('mine', wanted, { engine: 'sampling', resumable: true, seconds: 400, exploitability })]);
+  vi.spyOn(roker, 'check').mockResolvedValue({ config: wanted, forecast: { fits, decisions: [1, 1, 1, 1] } } as Checked);
+  have(2);
+  expect(await api.solveTable({ config: wanted } as TableSolve)).toBe('mine');
+  // Without a time limit: five minutes are only the default where nothing else ends a solve.
+  expect(goOn).toHaveBeenCalledWith('mine', { target: 1 });
+  goOn.mockClear();
+  queue = [];
+  have(0.9);
+  expect(await api.solveTable({ config: wanted } as TableSolve)).toBe('mine');
+  expect(goOn).not.toHaveBeenCalled();
+});
+
+test('the status tells how far it is to the target', async () => {
+  const c = config(3);
+  Object.assign(c.solve, { engine: 'sampling', sampling_target: 1, time: 0 });
+  vi.spyOn(roker, 'details').mockResolvedValue({ ...entry('hand', c, { engine: 'sampling', seconds: 100, exploitability: 2 }), result: null });
+  await api.libraryLoad('hand');
+  // Half of it takes four times as long.
+  expect(await api.status()).toMatchObject({ state: 'stopped', exploitability: 2, target: 1, progress: 0.25 });
 });

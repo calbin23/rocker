@@ -2,13 +2,14 @@
 //! it is going.
 
 use crate::abstraction::{self, LocalBuckets};
+use crate::accuracy::{Found, POWER};
 use crate::betting::{PREFLOP, Rules};
 use crate::cards::{Card, NUM_COMBOS, cards_mask, parse_cards, COMBO_MASKS};
 use crate::config::{Config, Engine, SpotConfig, UNITS_PER_BB};
 use crate::exact;
 use crate::payoff::Payoffs;
 use crate::range::Range;
-use crate::sampled::{self, CardModel, Estimate, Grouping, Options};
+use crate::sampled::{self, CardModel, Deviation, Estimate, Grouping, Options};
 use crate::simd::Half;
 use crate::tree::{Tree, TreeStats};
 use serde::{Deserialize, Serialize};
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant};
 
 /// Larger betting trees are refused; not even their strategies would fit in memory.
 pub const MAX_NODES: usize = 50_000_000;
-/// Time limit of the sampling engine if none is given: it cannot tell when it is done.
+/// Time limit of the sampling engine if there are no limits at all.
 const DEFAULT_SAMPLING_SECONDS: f64 = 300.0;
 /// Entries of a solve's history before it is thinned out.
 const MAX_HISTORY: usize = 400;
@@ -65,8 +66,8 @@ pub struct Progress {
     pub ev: Vec<f64>,
     /// Standard errors of `ev`; zero for the exact engine.
     pub error: Vec<f64>,
-    /// What the players could gain on average by deviating, in percent of the starting pot.
-    /// Only the exact engine knows it.
+    /// What the players could gain on average by deviating, in percent of the starting pot. The
+    /// sampling engine only measures it now and then, if it has a target to reach.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exploitability: Option<f64>,
 }
@@ -82,12 +83,24 @@ pub struct Gains {
     pub ev_error: Vec<f64>,
     pub gain: Vec<f64>,
     pub gain_error: Vec<f64>,
+    /// What the pot is worth at the start, in the unit of the payoffs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pot: Option<f64>,
+}
+
+impl Gains {
+    pub fn add(&mut self, d: Deviation) {
+        self.ev.push(d.ev.mean);
+        self.ev_error.push(d.ev.error);
+        self.gain.push(d.gain.mean);
+        self.gain_error.push(d.gain.error);
+    }
 }
 
 /// When to stop. All limits count from the start of the solve, not from when it was resumed.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// Exploitability in percent of the pot (exact engine).
+    /// Exploitability in percent of the pot. For the sampling engine, 0 means that nobody looks.
     pub target: f64,
     pub steps: u64,
     pub seconds: f64,
@@ -159,7 +172,7 @@ pub fn held_memory() -> u64 {
 }
 
 /// Most of the memory that is free once `returned` bytes are given back, if that is known.
-fn free_memory(returned: u64) -> Option<u64> {
+pub(crate) fn free_memory(returned: u64) -> Option<u64> {
     kernel_count("/proc/meminfo", "MemAvailable:").map(|free| ((free + returned) as f64 * 0.85) as u64)
 }
 
@@ -266,11 +279,11 @@ fn too_large(needed: u64, limit: u64) -> String {
 }
 
 /// Checks that `needed` bytes for testing a solve can be had on top of those it takes itself.
-fn room_to_test(needed: u64, free: Option<u64>) -> Result<(), String> {
+pub(crate) fn room_to_test(needed: u64, free: Option<u64>) -> Result<(), String> {
     match free.filter(|&f| needed > f) {
         Some(free) => Err(format!(
-            "testing this solve takes up to {} of memory in addition, but only {} can be used. Close other programs, or \
-             test a copy made with `roker compact`, which needs less",
+            "measuring how exploitable this solve is takes up to {} of memory in addition, but only {} can be used. Close \
+             other programs, or test a copy made with `roker compact`, which needs less",
             gib(needed),
             gib(free)
         )),
@@ -278,9 +291,10 @@ fn room_to_test(needed: u64, free: Option<u64>) -> Result<(), String> {
     }
 }
 
-/// Bytes of the sampling engine's two tables.
+/// Bytes of the sampling engine's two tables, and of a third one if it has a target to reach.
 fn sampling_bytes(config: &Config, first_street: u8, stats: &TreeStats) -> u64 {
     let counts = config.abstraction.counts(first_street);
+    let tables = if config.solve.sampling_target > 0.0 { 3 } else { 2 };
     (first_street as usize..4)
         .map(|street| {
             let groups = match street {
@@ -288,7 +302,7 @@ fn sampling_bytes(config: &Config, first_street: u8, stats: &TreeStats) -> u64 {
                 _ if counts[street - 1] > 0 => counts[street - 1] as u64,
                 _ => NUM_COMBOS as u64 * 52u64.pow((street - first_street as usize) as u32),
             };
-            stats.actions[street] * groups * 2 * size_of::<f32>() as u64
+            stats.actions[street] * groups * tables * size_of::<f32>() as u64
         })
         .sum()
 }
@@ -377,8 +391,9 @@ impl Limits {
         match solver {
             Solver::Sampling(_) => {
                 let steps = if s.max_deals > 0 { s.max_deals } else { u64::MAX };
-                let default = if s.max_deals > 0 { f64::INFINITY } else { DEFAULT_SAMPLING_SECONDS };
-                Limits { target: 0.0, steps, seconds: or(s.time, default) }
+                let ends = s.max_deals > 0 || s.sampling_target > 0.0;
+                let default = if ends { f64::INFINITY } else { DEFAULT_SAMPLING_SECONDS };
+                Limits { target: s.sampling_target, steps, seconds: or(s.time, default) }
             }
             _ => Limits { target: s.target, steps: s.max_iterations as u64, seconds: or(s.time, f64::INFINITY) },
         }
@@ -516,45 +531,78 @@ impl Solution {
     }
 
     /// Lifts the limits that a stored solve has reached, so that it can go on. `more` is the time
-    /// it gets in addition; the exact engine does not need one, as it stops at its target, and
-    /// neither does a solve that ends after a number of `steps`, those before included.
-    pub fn go_on(&mut self, more: Option<f64>, steps: Option<u64>) {
-        self.limits.steps = steps.unwrap_or(u64::MAX);
-        self.limits.seconds = match (more, &self.solver) {
-            (Some(more), _) => self.seconds + more,
-            (None, _) if steps.is_some() => f64::INFINITY,
-            (None, Solver::Sampling(_)) => self.seconds + self.config.solve.time.max(DEFAULT_SAMPLING_SECONDS),
-            (None, _) => f64::INFINITY,
+    /// it gets in addition. It does not need one if it stops at a `target`, or after a number of
+    /// `steps`, those before included. Without any of them, the target is that of its settings.
+    pub fn go_on(&mut self, more: Option<f64>, target: Option<f64>, steps: Option<u64>) {
+        let sampling = matches!(self.solver, Solver::Sampling(_));
+        self.limits.target = match target {
+            Some(target) => target,
+            // Asked for more time or deals, it should not stop before because it is good already.
+            None if sampling && (more.is_some() || steps.is_some()) => 0.0,
+            None if sampling => self.config.solve.sampling_target,
+            None => self.limits.target,
         };
+        self.limits.steps = steps.unwrap_or(u64::MAX);
+        self.limits.seconds = match more {
+            Some(more) => self.seconds + more,
+            None if sampling && steps.is_none() && self.limits.target == 0.0 => {
+                self.seconds + self.config.solve.time.max(DEFAULT_SAMPLING_SECONDS)
+            }
+            None => f64::INFINITY,
+        };
+    }
+
+    /// Seconds at which the target will have been reached, by what is known so far.
+    pub fn expected_end(&self) -> Option<f64> {
+        let target = Some(self.limits.target).filter(|&t| t > 0.0 && matches!(self.solver, Solver::Sampling(_)))?;
+        let (at, found) = self.history.iter().rev().find_map(|p| Some((p.seconds, p.exploitability?)))?;
+        Some(at * (found / target).max(1.0).powf(1.0 / POWER))
+    }
+
+    pub(crate) fn no_gains(&self) -> Gains {
+        let none = Vec::new;
+        Gains { steps: self.steps(), ev: none(), ev_error: none(), gain: none(), gain_error: none(), pot: Some(self.pot_worth()) }
+    }
+
+    /// Mean gain of the players in percent of the pot, on the safe side of its error.
+    pub(crate) fn exploitability(&self, g: &Gains) -> f64 {
+        let mean = g.gain.iter().map(|x| x.max(0.0)).sum::<f64>();
+        let error = g.gain_error.iter().map(|x| x * x).sum::<f64>().sqrt();
+        (mean + error) / g.gain.len() as f64 / self.pot_worth() * 100.0
+    }
+
+    /// Takes in what a check of the current strategies has found.
+    pub fn note(&mut self, found: Found) {
+        let (steps, value) = (self.steps(), self.exploitability(&found.gains));
+        self.gains = Some(found.gains);
+        self.seconds += found.seconds;
+        if let Some(last) = self.history.last_mut().filter(|p| p.steps == steps) {
+            (last.seconds, last.exploitability) = (self.seconds, Some(value));
+        }
     }
 
     /// Finds out what deviating is worth. The sampling engine needs `time` for it.
     pub fn measure_gains(&self, time: Duration, stop: &(dyn Fn() -> bool + Sync)) -> Result<Gains, String> {
-        let mut g = Gains { steps: self.steps(), ev: vec![], ev_error: vec![], gain: vec![], gain_error: vec![] };
-        let mut add = |ev: Estimate, gain: Estimate| {
-            g.ev.push(ev.mean);
-            g.ev_error.push(ev.error);
-            g.gain.push(gain.mean);
-            g.gain_error.push(gain.error);
-        };
+        let mut g = self.no_gains();
         let players = self.tree.rules.num_players;
         match &self.solver {
             Solver::Sampling(s) => {
                 // Deviations are learned in a table like the two that the solver has. The limit on
                 // solves is no help here: it cannot be raised any more for a stored one.
                 room_to_test(s.table_bytes() as u64 / 2, free_memory(0))?;
+                let mut responses = s.responses()?;
                 for p in 0..players {
                     let start = Instant::now();
                     let share = time / players as u32;
-                    let d = s.best_response(p, u64::MAX, 200_000, &|| start.elapsed() > share || stop())?;
-                    add(d.ev, d.gain);
+                    s.train(&mut responses, p, u64::MAX, &|| start.elapsed() > share || stop());
+                    g.add(s.test(&responses, p, &|d| d.deals >= 200_000, stop));
                 }
             }
             exact => {
                 let e = dispatch!(exact, e => e.evaluate(), _s => unreachable!());
                 for p in 0..players {
                     let known = |mean: f64| Estimate { mean, error: 0.0 };
-                    add(known(e.ev[p]), known(e.best_response[p] - e.ev[p]));
+                    g.add(Deviation { ev: known(e.ev[p]), gain: known(e.best_response[p] - e.ev[p]), deals: 0 });
                 }
             }
         }
@@ -597,7 +645,6 @@ impl Solution {
         if self.result.as_ref().is_some_and(|r| r.steps == steps) {
             return;
         }
-        let pot = self.starting_pot();
         let entry = match &self.solver {
             Solver::Sampling(s) => {
                 let start = Instant::now();
@@ -606,14 +653,12 @@ impl Solution {
             }
             exact => {
                 let e = dispatch!(exact, e => e.evaluate(), _s => unreachable!());
-                // Prizes are compared with what the pot is worth in proportion to the chips.
-                let scale = if self.payoffs.is_icm() { self.pot_in_prizes(pot) } else { pot };
                 Progress {
                     seconds,
                     steps,
                     ev: e.ev.to_vec(),
                     error: vec![0.0; 2],
-                    exploitability: Some(e.exploitability() / scale * 100.0),
+                    exploitability: Some(e.exploitability() / self.pot_worth() * 100.0),
                 }
             }
         };
@@ -624,8 +669,13 @@ impl Solution {
         }
     }
 
-    /// What winning a pot of this many big blinds adds to a player's prize equity, roughly.
-    fn pot_in_prizes(&self, pot: f64) -> f64 {
+    /// What the pot is worth at the start, in the unit of the payoffs. For prizes, that is
+    /// roughly what winning it adds to a player's equity, in proportion to the chips.
+    pub(crate) fn pot_worth(&self) -> f64 {
+        let pot = self.starting_pot();
+        if !self.payoffs.is_icm() {
+            return pot;
+        }
         let players = self.tree.rules.num_players;
         let chips: f64 = self.tree.rules.start_stacks[..players].iter().map(|&s| s as f64 / UNITS_PER_BB).sum();
         let equity: f64 = (0..players).map(|p| self.payoffs.baseline(p)).sum();
@@ -646,8 +696,10 @@ fn thinned(history: &[Progress]) -> Vec<Progress> {
     let pairs = history.chunks(2).map(|pair| {
         let last = pair.last().unwrap();
         let mut entry = last.clone();
-        // What was made while learning is a mean over the deals since the entry before.
-        if pair.len() == 2 && last.exploitability.is_none() {
+        entry.exploitability = last.exploitability.or(pair[0].exploitability);
+        // What was made while learning is a mean over the deals since the entry before. What the
+        // exact engine knows is not, and has no error.
+        if pair.len() == 2 && last.error.iter().any(|&e| e > 0.0) {
             let [a, b] = [pair[0].steps - before, last.steps - pair[0].steps].map(|n| n as f64 / (last.steps - before).max(1) as f64);
             for p in 0..entry.ev.len() {
                 entry.ev[p] = a * pair[0].ev[p] + b * last.ev[p];
@@ -692,24 +744,31 @@ mod tests {
         // A quarter of the deals up to step 40 made 1, the others 2.
         assert!((short[0].ev[0] - 1.75).abs() < 1e-12 && (short[0].error[0] - 0.075f64.hypot(0.3)).abs() < 1e-12);
         assert_eq!(short[1].ev, [7.0]);
-        let exact = history.map(|e| Progress { exploitability: Some(1.0), ..e });
+        let mut checked = history.clone();
+        checked[0].exploitability = Some(3.0);
+        let short = thinned(&checked);
+        assert!((short[0].ev[0] - 1.75).abs() < 1e-12 && short[0].exploitability == Some(3.0));
+        let exact = history.map(|e| Progress { exploitability: Some(1.0), error: vec![0.0], ..e });
         assert_eq!(thinned(&exact)[0].ev, [2.0]);
     }
 
     #[test]
     fn forecasts_tell_the_size_of_what_does_not_fit() {
-        let forecast = |engine: &str, memory: f64| {
+        let forecast = |solve: &str, memory: f64| {
             let spot = "[spot]\nboard = \"Qs7h2dKc\"\npot = 6\nstacks = [50, 50]\nranges = [\"77+,ATs+\", \"22+,A2s+\"]\n";
-            let setup = format!("{spot}[solve]\nengine = \"{engine}\"\nmax_memory = {memory}\n");
+            let setup = format!("{spot}[solve]\nmax_memory = {memory}\n{solve}\n");
             super::forecast(&Config::from_toml(&setup).unwrap(), 0).unwrap()
         };
-        let plenty = forecast("exact", 4.0);
+        let plenty = forecast("engine = \"exact\"", 4.0);
         assert!(plenty.fits && plenty.engine.starts_with("exact"));
-        let little = forecast("exact", 1e-5);
+        let little = forecast("engine = \"exact\"", 1e-5);
         assert!(!little.fits && little.engine == "exact, 16-bit" && little.table_bytes > little.limit_bytes.unwrap());
         // The other engine takes over if it may.
-        let auto = forecast("auto", 1e-3);
+        let auto = forecast("", 1e-3);
         assert!(auto.engine == "sampling" && auto.notes.len() == 1);
+        // It needs a third table to find out how good it is.
+        let checked = forecast("engine = \"sampling\"\nsampling_target = 1", 4.0);
+        assert_eq!(checked.table_bytes, auto.table_bytes / 2 * 3);
     }
 
     #[test]

@@ -215,7 +215,7 @@ export const TERMS = define({
     group: 'solver',
     name: 'Exploitability',
     short: 'How much a perfect opponent could still gain against this strategy, on average. 0 is a perfect solution.',
-    more: 'The solve settings show it under the progress bar, in % of the pot, or in bb per 100 hands (bb/100) before the flop. More iterations bring it down. Below about 0.5% of the pot, what is left hardly matters for study, and an exact solve ends by itself at the target in its settings. Solves that deal random hands, such as all those from preflop on or with three or more players, have a button for it: Check accuracy. It lets each player in turn look for better play while the others go on as in the solve, and shows how much they find. There may be a little more to find, so read it as “at least”.',
+    more: 'The solve settings show it under the progress bar, in % of the pot, or in bb per 100 hands (bb/100) before the flop. More iterations bring it down. Below about 0.5% of the pot, what is left hardly matters for study. “Stop when exploitable for” in the settings ends a solve once it is that good. Exact solves know this number. Those that deal random hands, such as all those from preflop on or with three or more players, have to look for it: each player in turn tries to find better play while the others go on as in the solve. That does not find everything, so read it as “at least”: in tests, the exploitability was 1.2 to 2 times as high, more so with more players. So ask for about half of what you need. Without a target, the button Check accuracy looks once.',
     see: ['gto', 'iterations'],
   },
   iterations: {
@@ -223,7 +223,7 @@ export const TERMS = define({
     name: 'Iterations',
     full: 'Deals, in solves with random hands',
     short: 'How many times the solver has replayed the spot and corrected its strategy. Exact heads-up solves need a few hundred, solves with random deals millions.',
-    more: 'Exact means heads-up from the flop, turn or river on. Such a solve ends as soon as it is good enough. Everything else deals random hands until its time is over: 1 million is a start, 5 million or more are better for a whole hand, and big tables gain from still more. Too few show up as strange gaps between similar hands. “Continue” in the library goes on with a saved solve where it stopped.',
+    more: 'Exact means heads-up from the flop, turn or river on. Such a solve ends as soon as it is good enough. Everything else deals random hands until its time is over, or until it is as good as its settings ask for: 1 million is a start, 5 million or more are better for a whole hand, and big tables gain from still more. Too few show up as strange gaps between similar hands. “Continue” in the library goes on with a saved solve where it stopped.',
     see: ['cfr', 'exploitability'],
   },
   cfr: {
@@ -321,8 +321,8 @@ export function example(id: TermId, { node, status, seat = null, cell = null }: 
       case 'exploitability': {
         const text = exploitText(status);
         const checked = accuracyText(status);
-        return text ? `${text}.`
-          : checked ? `At least ${checked.average} on average. By player: ${checked.seats}.`
+        return checked ? `At least ${checked.average} on average. By player: ${checked.seats}.`
+          : text ? `${text[0].toUpperCase()}${text.slice(1)}.`
           : exact ? null : 'Not measured yet. Press “Check accuracy” in the solve settings.';
       }
       case 'iterations': {

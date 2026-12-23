@@ -185,8 +185,9 @@ export interface StatusResponse {
   memoryMB: number | null; // of the solver's tables, if known
   threads: number;
   note: string; // what it is doing while it gets ready, or who it waits for
-  exploitability?: number | null; // bb per hand, exact heads-up solves only
-  accuracy?: Accuracy | null; // sampled solves, once somebody asked for it
+  exploitability?: number | null; // % of the starting pot, when it was last measured
+  target?: number | null; // where the solve ends, in the same unit; null if only something else ends it
+  accuracy?: Accuracy | null; // sampled solves, once they were checked
   error: string;
   tree: TreeInfo | null;
   config: StoredConfig | null;
@@ -208,6 +209,7 @@ export interface Accuracy {
   gain: number | null; // average over the seats; null until there are first numbers
   margin: number | null; // its standard error
   seats: { position: string; gain: number; margin: number }[];
+  pot?: number; // what it is worth at the start, in the same unit
 }
 
 /** Where the active solve came from: solved now, reused from disk, continued from disk, or opened from the library. */
@@ -221,7 +223,8 @@ export interface StoredConfig {
   ante: number; // of each player
   stacks: number[];
   board: string;
-  pot: number;
+  pot: number; // of a spot; 0 before the flop
+  firstPot: number; // what the first player to act sees in the middle
   allowLimp: AllowLimp;
   preflopOnly?: boolean; // the hand ends with the betting before the flop
   maxFlopPlayers?: number; // from preflop on; present when it limits them

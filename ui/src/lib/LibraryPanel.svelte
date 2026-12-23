@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { api } from './api';
   import { fmtBytes, fmtDuration, fmtIters, fmtStacks } from './poker';
+  import { lossUnit } from './roker/settings';
   import type { Config } from './roker/wire';
   import { refresh as refreshStatus } from './solver.svelte';
   import type { LibraryEntry } from './types';
@@ -78,11 +79,19 @@
   let more = $state(''); // the solve that is asked about
   let minutes = $state(5);
   let target = $state(0.1); // % of the pot, for exact solves
+  let by = $state<'time' | 'loss'>('time'); // what ends one with random deals
+  let loss = $state(1); // in the unit of the solve
+  function ask(e: LibraryEntry) {
+    more = more === e.id ? '' : e.id;
+    // 1% of the pot is worth having in most cases.
+    if (e.settings) loss = Number(lossUnit(e.settings).rate.toFixed(2));
+  }
   async function goOn(e: LibraryEntry) {
     busyId = e.id;
     error = '';
     try {
-      await api.goOn(e.id, e.exact ? { target: Number(target) } : { seconds: Number(minutes) * 60 });
+      await api.goOn(e.id, e.exact ? { target: Number(target) }
+        : by === 'loss' ? { target: Number(loss) / lossUnit(e.settings!).rate } : { seconds: Number(minutes) * 60 });
       more = '';
       await Promise.all([refresh(), refreshStatus()]);
     } catch (err) {
@@ -144,7 +153,7 @@
           {#if e.busy}
             <span class="faint small">being worked on</span>
           {:else if !e.error && e.resumable}
-            <button onclick={() => (more = more === e.id ? '' : e.id)} aria-expanded={more === e.id} title="Make this solve better">Continue…</button>
+            <button onclick={() => ask(e)} aria-expanded={more === e.id} title="Make this solve better">Continue…</button>
           {:else if !e.error}
             <span class="faint small" title="Only its strategies were kept.">cannot go on</span>
           {/if}
@@ -156,7 +165,15 @@
             {#if e.exact}
               <label>Until exploitable for <input type="number" min="0.01" step="any" bind:value={target} /> % of the pot</label>
             {:else}
-              <label>For another <input type="number" min="0.1" step="any" bind:value={minutes} /> minutes</label>
+              <select bind:value={by} aria-label="How long it goes on">
+                <option value="time">For another</option>
+                <option value="loss">Until exploitable for</option>
+              </select>
+              {#if by === 'time'}
+                <label><input type="number" min="0.1" step="any" bind:value={minutes} /> minutes</label>
+              {:else}
+                <label><input type="number" min="0.001" step="any" bind:value={loss} /> {lossUnit(e.settings!).unit}</label>
+              {/if}
             {/if}
             <button class="primary" disabled={!!busyId}>Continue</button>
           </form>
@@ -188,6 +205,7 @@
   .btns > span { align-self: center; }
   .more { display: flex; align-items: center; gap: 10px; margin-top: 4px; font-size: 12px; }
   .more input { width: 70px; padding: 3px 6px; }
+  .more select { font-size: 12px; padding: 3px 6px; }
   .more button { font-size: 11.5px; padding: 3px 9px; }
   .spacer { flex: 1; }
   .del:hover:not(:disabled) { color: #ff9aa8; border-color: #7a2a3a; }

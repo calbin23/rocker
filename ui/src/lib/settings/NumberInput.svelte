@@ -38,12 +38,19 @@
     return Number.isFinite(n) && n >= 0 && (!whole || Number.isInteger(n)) ? n : null;
   }
 
+  /** Whether what is typed says this already. 0 can stand for nothing, and other units need rounding. */
+  function says(now: number | undefined): boolean {
+    const typed = read(text);
+    if (now === undefined || typed === undefined || typed === null) return typed === now || (now === undefined && typed === 0);
+    return Math.abs(typed - now) <= 1e-9 * now;
+  }
+
   // Follow changes from outside, but leave alone what is being typed: "2." is 2 already, and
   // nothing at all is on the way to another number.
   $effect(() => {
     const now = value;
     untrack(() => {
-      if (read(text) === now) return;
+      if (says(now)) return;
       text = write(now);
       bad = false;
     });
