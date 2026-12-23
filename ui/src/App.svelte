@@ -10,7 +10,7 @@
   import type ToolsPage from './lib/tools/ToolsPage.svelte';
   import { closeTip, help, openGlossary } from './lib/help.svelte';
   import { api } from './lib/api';
-  import { refresh, solver } from './lib/solver.svelte';
+  import { refresh, setFast, solver } from './lib/solver.svelte';
 
   // The address says which page is open: #/quiz, #/hand, #/tools, #/tools/icm, or a spot of Study (#0,1,Kh).
   const PAGES = { study: 'Study', quiz: 'Quiz', hand: 'My hand', tools: 'Tools' };
@@ -113,6 +113,12 @@
     </nav>
     <button class:on={help.panel} onclick={() => (help.panel ? (help.panel = false) : openGlossary())} title="What EV, equity, EQR and the other words mean">? Glossary</button>
     {#if solver.status?.state === 'running'}
+      <button
+        class:on={solver.fast}
+        aria-pressed={solver.fast}
+        onclick={() => setFast(!solver.fast)}
+        title="The solver has to wait while the ranges on screen are refreshed. Fast mode does that about every 30 seconds instead of every few, so that the solve is done sooner."
+      >Fast mode</button>
       <div class="progress" title="Solving…"><div style="width:{solver.status.progress * 100}%"></div></div>
     {/if}
   </header>

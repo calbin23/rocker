@@ -6,10 +6,30 @@ import type { NodeResponse, StatusResponse } from './types';
 
 export { NotReady, TooLarge };
 
+const KEY = 'roker-gto.fast.v1';
+
+function load(): boolean {
+  try {
+    return localStorage.getItem(KEY) === 'on';
+  } catch {
+    return false;
+  }
+}
+
 export const solver = $state({
+  fast: load(), // fast mode: what is on screen is refreshed rarely, which leaves the solver more time
   status: null as StatusResponse | null, // of the active solve
   error: '', // the server does not answer, or the solve failed
 });
+
+export function setFast(on: boolean): void {
+  solver.fast = on;
+  try {
+    localStorage.setItem(KEY, on ? 'on' : 'off');
+  } catch {
+    /* not remembered */
+  }
+}
 
 /** A solve or an accuracy check is running. */
 export const working = (s: StatusResponse | null): boolean => s?.state === 'running' || s?.accuracy?.state === 'running';
@@ -86,8 +106,16 @@ export function ask(solve: string, path: string[], about: Question = {}): Promis
   return answer;
 }
 
+/** The last look at a running solve: when it ended, and how many ms it took. */
+export interface Look {
+  at: number;
+  took: number;
+}
+
 /**
- * When to look at a running solve again, after it took this many ms: looking takes time from the solver, so
- * that must not be more than about a tenth of it.
+ * Whether to look at a running solve again. The solver has to wait meanwhile, so that must not take more than
+ * about a tenth of its time, or a fiftieth in fast mode. Switching that on or off counts at once. If the last
+ * look `failed`, perhaps because the solve had not begun, fast mode does not make anybody wait for the next.
  */
-export const nextLook = (took: number): number => Date.now() + Math.max(1500, 9 * took);
+export const lookDue = ({ at, took }: Look, failed: boolean): boolean =>
+  Date.now() > at + (solver.fast && !failed ? Math.max(30_000, 49 * took) : Math.max(1500, 9 * took));

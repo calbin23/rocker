@@ -14,7 +14,7 @@
   import { aborted, type Config } from './roker/wire';
   import { draft } from './settings/draft.svelte';
   import type { SettingsTab } from './SolveDialog.svelte';
-  import { NotReady, TooLarge, ask, nextLook, open, solveSpot, solver } from './solver.svelte';
+  import { NotReady, TooLarge, ask, lookDue, open, solveSpot, solver, type Look } from './solver.svelte';
   import type { NodeResponse, Preview, StatusResponse } from './types';
 
   interface Props {
@@ -92,11 +92,11 @@
   }
 
   let request = 0;
-  let lookAgain = 0; // when to refresh the node of a running solve
+  let looked: Look = { at: 0, took: 0 }; // when the node of a running solve was refreshed
   let shown = ''; // solve and iteration the node on screen is from
   async function loadNode(p: string[] = path) {
     const id = ++request, begun = Date.now();
-    lookAgain = Infinity;
+    looked = { at: Infinity, took: 0 }; // not while this one is on its way
     try {
       // The strategy comes first, what the hands are worth follows. A spot that is on screen already keeps
       // what it shows until all of it is new.
@@ -120,7 +120,7 @@
       if (p.length && !node && !waiting) return goTo([]);
       nodeError = (e as Error).message;
     } finally {
-      if (id === request) lookAgain = nextLook(Date.now() - begun);
+      if (id === request) looked = { at: Date.now(), took: Date.now() - begun };
     }
   }
 
@@ -217,7 +217,7 @@
     if (!active || !s || s.state === 'idle') return;
     untrack(() => {
       solve ||= s.spotId!;
-      const due = s.state !== 'running' || Date.now() > lookAgain;
+      const due = s.state !== 'running' || lookDue(looked, !!nodeError);
       if (s.spotId === solve && due && !preview && shown !== `${solve}@${s.iteration}`) loadNode();
     });
   });

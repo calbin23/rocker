@@ -16,7 +16,7 @@
   import { isTable, tableSettings, tableSolves } from './hand';
   import { help } from './help.svelte';
   import { HANDS, actionColor, fmtIters, newTable, num, pct, positionLabels, resizeSeats, solveName, stackInChips, tableForm } from './poker';
-  import { NotReady, ask, nextLook, solveTable, solver, working } from './solver.svelte';
+  import { NotReady, ask, lookDue, solveTable, solver, working, type Look } from './solver.svelte';
   import type { LibraryEntry, NodeResponse, TableForm } from './types';
 
   interface Props {
@@ -57,13 +57,13 @@
 
   let request = 0;
   let asking = new AbortController(); // about this point of the hand
-  let lookAgain = 0; // when to refresh the point of a running solve
+  let looked: Look = { at: 0, took: 0 }; // when the point of a running solve was refreshed
   let shown = ''; // solve and iteration of what is on screen
   async function go(at: string[]) {
     if (!table) return;
     const id = ++request, begun = Date.now(), moved = node?.path.join() !== at.join();
     path = at;
-    lookAgain = Infinity;
+    looked = { at: Infinity, took: 0 }; // not while this one is on its way
     if (moved) {
       asking.abort();
       asking = new AbortController();
@@ -92,7 +92,7 @@
     } catch (e) {
       if (id === request) fail(e);
     } finally {
-      if (id === request) lookAgain = nextLook(Date.now() - begun);
+      if (id === request) looked = { at: Date.now(), took: Date.now() - begun };
     }
   }
 
@@ -157,7 +157,7 @@
     untrack(() => {
       // A solve of this table has been saved.
       if (s.state !== 'running' && s.spotId === table && s.savedIterations && !solves.some((x) => x.id === table)) listSolves().catch(fail);
-      const due = s.state !== 'running' || Date.now() > lookAgain;
+      const due = s.state !== 'running' || lookDue(looked, !!problem);
       if (table && s.spotId === table && due && shown !== `${table}@${s.iteration}`) go(path);
     });
   });

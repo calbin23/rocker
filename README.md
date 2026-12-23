@@ -50,6 +50,9 @@ roker serve                        # then open http://localhost:8118
   only, open 2.5bb*.
 - **Stop when exploitable for** ends a solve once it is as good as you ask for, instead of after some
   time. See [solving until it is good enough](#solving-until-it-is-good-enough).
+- **Fast mode**, at the top while a solve is running, refreshes the strategy on screen about every 30
+  seconds instead of every few. The solver has to wait during each refresh, which costs about 9% of
+  the time when sampling and 3 to 4% with the exact engine; fast mode keeps that below about 2%.
 - **Solve this spot exactly**, next to the actions in Study, takes a spot between two players out of
   a solve that groups hands, and gives it to the exact engine. If that has been done already, the
   button opens the result. See [refining a spot](#refining-a-spot).
