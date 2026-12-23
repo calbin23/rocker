@@ -187,6 +187,10 @@ impl Rules {
             if last_street || with_chips <= 1 {
                 return Outcome::Showdown;
             }
+            // Whoever bet last leads the next street, but not beyond one that is checked through.
+            if s.num_raises == 0 {
+                s.aggressor = None;
+            }
             s.street += 1;
             s.bet = [0; MAX_PLAYERS];
             s.current_bet = 0;
@@ -307,7 +311,7 @@ impl Rules {
             multiway.and_then(|m| m.raise.as_ref()).or(street.raise.as_ref()).unwrap_or(&cfg.raise).clone()
         } else {
             let bet = multiway.and_then(|m| m.bet.as_ref()).or(street.bet.as_ref()).unwrap_or(&cfg.bet);
-            // Betting into a player who led the previous street and has yet to act.
+            // Betting into the last player to bet on the previous street, who has yet to act.
             let donk = s.aggressor.is_some_and(|a| {
                 a != p && s.active() >> a & 1 == 1 && s.stack[a] > 0 && self.in_position(a, p)
             });
@@ -557,6 +561,17 @@ mod tests {
         assert_eq!((s.street, s.to_act), (FLOP, 1));
         assert_eq!(r.actions(&s), [Action::Check]);
         let (s, _) = r.apply(&s, Action::Check);
+        assert_eq!(r.actions(&s).len(), 2);
+        // Nobody led the flop, so the turn is open to everybody.
+        let (turn, _) = r.apply(&s, Action::Check);
+        assert_eq!((turn.street, turn.to_act), (TURN, 1));
+        assert_eq!(r.actions(&turn).len(), 2);
+        // Somebody did, until the turn is checked through.
+        let bet = r.actions(&s)[1];
+        let (s, _) = r.apply(&r.apply(&s, bet).0, Action::Call);
+        assert_eq!((s.street, r.actions(&s)), (TURN, vec![Action::Check]));
+        let (s, _) = r.apply(&r.apply(&s, Action::Check).0, Action::Check);
+        assert_eq!((s.street, s.to_act), (RIVER, 1));
         assert_eq!(r.actions(&s).len(), 2);
     }
 }

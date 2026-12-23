@@ -186,8 +186,8 @@ Measured on a Ryzen 5 3600X (6 cores, 12 threads, 16 GB).
 
 | Exact engine | Size | Result |
 | --- | --- | --- |
-| [Single-raised pot, flop](examples/flop.toml), 100bb, 2 bet sizes, 2 raises | 2,263 nodes, 4.5 GiB | 1% of the pot in 60 s, 0.5% in 80 s, 0.3% in 105 s |
-| The same with 1 raise and one size on later streets | 518 nodes, 32-bit | 0.15% of the pot in 37 s |
+| [Single-raised pot, flop](examples/flop.toml), 100bb, 2 bet sizes, 2 raises | 2,365 nodes, 4.7 GiB | 1% of the pot in 60 s, 0.5% in 80 s, 0.3% in 105 s |
+| The same with 1 raise and one size on later streets | 545 nodes, 32-bit | 0.15% of the pot in 37 s |
 
 | Sampling engine | Size | Deals per second |
 | --- | --- | --- |

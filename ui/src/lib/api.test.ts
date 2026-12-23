@@ -24,7 +24,7 @@ const node = {
 
 const entry = (name: string, c: Config, more: Partial<Entry> = {}): Entry => ({
   name, title: '', players: [], unit: 'bb', engine: 'exact16', resumable: false, steps: 100, seconds: 10, saved: 1, size: 1, nodes: 1,
-  exploitability: 0.29, gains: null, job: null, error: null, config: c, ...more,
+  exploitability: 0.29, gains: null, job: null, error: null, test_error: null, config: c, ...more,
 });
 
 let stored: Entry[], queue: string[], fits: boolean;
@@ -36,7 +36,7 @@ beforeEach(() => {
   goOn.mockImplementation(async (name) => (queue.push(name), null));
   vi.spyOn(roker, 'solves').mockImplementation(async () => stored);
   vi.spyOn(roker, 'status').mockImplementation(async () => ({ threads: 1, folder: '', jobs: queue.map((name) => ({ name })) }) as Status);
-  vi.spyOn(roker, 'check').mockImplementation(async () => ({ forecast: { fits, table_bytes: 24 * 2 ** 30, limit_bytes: 8 * 2 ** 30 } }) as Checked);
+  vi.spyOn(roker, 'check').mockImplementation(async () => ({ forecast: { fits, decisions: [1, 1, 1, 1], table_bytes: 24 * 2 ** 30, limit_bytes: 8 * 2 ** 30 } }) as Checked);
 });
 afterEach(() => vi.clearAllMocks());
 
@@ -109,4 +109,13 @@ test('a flop with three players is solved with random deals', async () => {
   const [, sent, compact] = start.mock.lastCall!;
   // The limits were for the solve before the flop. This one can go on later, so all of it is kept.
   expect([sent.solve.engine, sent.solve.time, sent.solve.max_deals, compact]).toEqual(['sampling', 0, 0, false]);
+});
+
+test('a check that did not work out leaves the solve as it is', async () => {
+  const solved = entry('hand', config(3), { engine: 'sampling', steps: 1e9, seconds: 1e9, test_error: 'no room' });
+  vi.spyOn(roker, 'details').mockResolvedValue({ ...solved, result: null });
+  await api.libraryLoad('hand');
+  const status = await api.status();
+  expect([status.state, status.error]).toEqual(['done', '']);
+  expect(status.accuracy).toMatchObject({ state: 'error', error: 'no room', gain: null });
 });

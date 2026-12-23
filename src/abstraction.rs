@@ -472,10 +472,9 @@ fn read(path: &std::path::Path, street: u8) -> Option<Buckets> {
 
 /// Writes new buckets to the cache and maps them. Without a usable cache they stay in memory.
 fn store(buckets: Buckets, path: Option<PathBuf>) -> Buckets {
-    let write = |path: &PathBuf| -> std::io::Result<()> {
+    let write = |path: &PathBuf, temporary: &PathBuf| -> std::io::Result<()> {
         std::fs::create_dir_all(path.parent().unwrap())?;
-        let temporary = path.with_extension(format!("tmp{}", std::process::id()));
-        let mut out = std::io::BufWriter::new(std::fs::File::create(&temporary)?);
+        let mut out = std::io::BufWriter::new(std::fs::File::create(temporary)?);
         let a = buckets.view();
         let header = Header {
             version: VERSION as usize,
@@ -500,14 +499,16 @@ fn store(buckets: Buckets, path: Option<PathBuf>) -> Buckets {
         }
         out.flush()?;
         drop(out);
-        std::fs::rename(&temporary, path)
+        std::fs::rename(temporary, path)
     };
-    match path {
-        Some(path) if cfg!(target_endian = "little") && write(&path).is_ok() => {
-            read(&path, buckets.street).unwrap_or(buckets)
-        }
-        _ => buckets,
+    let Some(path) = path.filter(|_| cfg!(target_endian = "little")) else { return buckets };
+    let temporary = path.with_extension(format!("tmp{}", std::process::id()));
+    if write(&path, &temporary).is_err() {
+        // Probably the disk is full, which half a file would only make worse.
+        let _ = std::fs::remove_file(&temporary);
+        return buckets;
     }
+    read(&path, buckets.street).unwrap_or(buckets)
 }
 
 /// Shares the river equities between streets.
@@ -856,6 +857,20 @@ mod tests {
         assert_eq!(group("AsAh"), 7);
         assert_eq!(group("2s7h"), 0);
         assert!(group("AsKs") > group("Ts9s") && group("Ts9s") > group("8s3h"));
+    }
+
+    #[test]
+    fn nothing_is_left_of_a_file_that_cannot_be_stored() {
+        let folder = std::env::temp_dir().join(format!("roker-{}-buckets", std::process::id()));
+        // A folder in its place keeps the file from getting its name.
+        let path = folder.join("flop-2.buckets");
+        std::fs::create_dir_all(&path).unwrap();
+        let none = Assignment { starts: vec![0], lists: Vec::new(), places: Vec::new() };
+        let centroids = Centroids::new(&[0.0; 2 * QUANTILES], QUANTILES);
+        let kept = store(Buckets { street: FLOP, centroids, storage: Storage::Memory(none) }, Some(path));
+        let left = std::fs::read_dir(&folder).unwrap().count();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(matches!(kept.storage, Storage::Memory(_)) && left == 1);
     }
 
     /// Buckets for a few boards only; building everything is covered by `roker abstraction`.

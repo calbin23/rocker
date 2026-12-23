@@ -131,7 +131,7 @@
             {/if}
           {/if}
         </div>
-        {#if problem}<div class="error">{problem}</div>{/if}
+        {#if problem || accuracy?.error}<div class="error">{problem || accuracy?.error}</div>{/if}
       {/if}
     </div>
   {/if}

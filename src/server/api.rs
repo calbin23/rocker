@@ -159,6 +159,8 @@ struct Entry {
     gains: Option<Gains>,
     job: Option<JobInfo>,
     error: Option<String>,
+    /// Why it could not be tested, which says nothing about the solve itself.
+    test_error: Option<String>,
     config: Option<Config>,
 }
 
@@ -170,6 +172,7 @@ impl Entry {
         let rules = config.and_then(|c| Rules::new(c).ok());
         // What is in memory is newer than the file.
         let live = job.as_ref().map(|j| &j.live).filter(|l| l.steps > 0);
+        let failure = |tested| found.failure.as_ref().filter(|f| f.tested == tested).map(|f| f.message.clone());
         let quality = |history: &[Progress]| history.iter().rev().find_map(|p| p.exploitability);
         Entry {
             name: found.name.clone(),
@@ -187,7 +190,8 @@ impl Entry {
             exploitability: live.and_then(|l| l.exploitability).or(header.and_then(|h| quality(&h.history))),
             gains: header.and_then(|h| h.gains.clone()),
             job,
-            error: found.failure.as_ref().map(|f| f.message.clone()).or(found.damage.clone()),
+            error: failure(false).or(found.damage.clone()),
+            test_error: failure(true),
             config: config.cloned(),
         }
     }

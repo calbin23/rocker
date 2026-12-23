@@ -158,10 +158,15 @@ pub fn held_memory() -> u64 {
     kernel_count("/proc/self/status", "RssAnon:").unwrap_or(0)
 }
 
+/// Most of the memory that is free once `returned` bytes are given back, if that is known.
+fn free_memory(returned: u64) -> Option<u64> {
+    kernel_count("/proc/meminfo", "MemAvailable:").map(|free| ((free + returned) as f64 * 0.85) as u64)
+}
+
 /// Memory that a solve may use if `returned` bytes are given back before it starts.
 fn memory_limit(config: &Config, returned: u64) -> Option<u64> {
     match config.solve.max_memory {
-        0.0 => kernel_count("/proc/meminfo", "MemAvailable:").map(|free| ((free + returned) as f64 * 0.85) as u64),
+        0.0 => free_memory(returned),
         gib => Some((gib * (1u64 << 30) as f64) as u64),
     }
 }
@@ -258,6 +263,19 @@ fn too_large(needed: u64, limit: u64) -> String {
         gib(needed),
         gib(limit)
     )
+}
+
+/// Checks that `needed` bytes for testing a solve can be had on top of those it takes itself.
+fn room_to_test(needed: u64, free: Option<u64>) -> Result<(), String> {
+    match free.filter(|&f| needed > f) {
+        Some(free) => Err(format!(
+            "testing this solve takes up to {} of memory in addition, but only {} can be used. Close other programs, or \
+             test a copy made with `roker compact`, which needs less",
+            gib(needed),
+            gib(free)
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Bytes of the sampling engine's two tables.
@@ -522,6 +540,9 @@ impl Solution {
         let players = self.tree.rules.num_players;
         match &self.solver {
             Solver::Sampling(s) => {
+                // Deviations are learned in a table like the two that the solver has. The limit on
+                // solves is no help here: it cannot be raised any more for a stored one.
+                room_to_test(s.table_bytes() as u64 / 2, free_memory(0))?;
                 for p in 0..players {
                     let start = Instant::now();
                     let share = time / players as u32;
@@ -700,6 +721,13 @@ mod tests {
         assert!(why("", Kind::Sampling) && !why("engine = \"sampling\"", Kind::Sampling));
         assert!(why("target = 0.01", Kind::Exact16) && !why("target = 0.01\ncompress = true", Kind::Exact16));
         assert!(!why("", Kind::Exact16) && !why("target = 0.01", Kind::Exact32));
+    }
+
+    #[test]
+    fn tests_need_room_for_another_table() {
+        let test = |needed, free| super::room_to_test(needed, free);
+        assert!(test(3 << 30, Some(4 << 30)).is_ok() && test(3 << 30, None).is_ok());
+        assert!(test(3 << 30, Some(2 << 30)).unwrap_err().contains("up to 3.00 GiB"));
     }
 
     #[test]

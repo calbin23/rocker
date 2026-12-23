@@ -156,6 +156,7 @@ function accuracyOf(d: Details): Accuracy | null {
     if (checking.name !== d.name) checking = { name: d.name, since: Date.now(), seconds: checkSeconds(d.players.length) };
     return { ...none, state: 'running', progress: Math.min(0.99, (Date.now() - checking.since) / 1000 / checking.seconds) };
   }
+  if (d.test_error) return { ...none, state: 'error', error: d.test_error, progress: 0 };
   // A check of an earlier state of the solve says nothing about it now.
   if (d.engine !== 'sampling' || !d.gains || d.gains.steps !== d.steps || !d.config) return null;
   const { gain, gain_error: error } = d.gains, n = gain.length;

@@ -13,7 +13,7 @@ ranges = [
 [postflop]
 bet = ["33%", "75%"]
 raise = ["60%"]
-donk = []                # on later streets: no betting into whoever bet last
+donk = []                # on later streets: no betting into whoever bet last on the street before
 max_raises = 2
 
 [solve]

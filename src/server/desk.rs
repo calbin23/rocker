@@ -192,6 +192,8 @@ impl Open {
 pub struct Failure {
     pub config: Config,
     pub message: String,
+    /// It was only a test, so what is stored is as good as before.
+    pub tested: bool,
 }
 
 #[derive(Default)]
@@ -411,6 +413,8 @@ impl Desk {
             let mut state = lock(&self.state);
             state.open.retain(|o| o.name != name);
             state.headers.remove(name);
+            // Otherwise the old name would stay in the list.
+            state.failures.remove(name);
         }
         std::fs::rename(&from, &to).map_err(|e| Refusal::Conflict(format!("cannot rename {}: {e}", from.display())))
     }
@@ -518,7 +522,8 @@ impl Desk {
                 (self.log)(&format!("{}: {message}", job.name));
                 // Whatever is in memory may be half done.
                 state.open.retain(|o| o.name != job.name);
-                state.failures.insert(job.name.clone(), Failure { config: job.config.clone(), message });
+                let tested = matches!(job.task, Task::Test { .. });
+                state.failures.insert(job.name.clone(), Failure { config: job.config.clone(), message, tested });
             }
         }
     }
@@ -828,6 +833,23 @@ mod tests {
         assert_eq!(steps(), 10);
         std::fs::copy(folder.0.join(format!("two.{EXTENSION}")), folder.0.join(format!("one.{EXTENSION}"))).unwrap();
         assert_eq!(steps(), 20);
+    }
+
+    #[test]
+    fn failed_tests_do_not_count_against_the_solve() {
+        let folder = Folder::new("untested");
+        let desk = folder.desk();
+        desk.start("a", config(PUSH_FOLD), false).unwrap();
+        wait("it is solved", || desk.jobs().is_empty());
+        let path = folder.0.join(format!("a.{EXTENSION}"));
+        let whole = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &whole[..whole.len() - 1]).unwrap();
+        desk.resume("a", Task::Test { seconds: 0.1 }).unwrap();
+        wait("the test fails", || desk.jobs().is_empty());
+        let found = desk.find("a").unwrap();
+        assert!(found.header.is_some() && found.failure.unwrap().tested);
+        desk.rename("a", "b").unwrap();
+        assert_eq!(desk.list().unwrap().iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["b"]);
     }
 
     #[test]

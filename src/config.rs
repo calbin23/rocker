@@ -21,6 +21,9 @@ pub const EXAMPLES: [(&str, &str); 7] = [
 /// Internal chip resolution: every amount is an integer number of 1/1000 big blinds.
 pub const UNITS_PER_BB: f64 = 1000.0;
 
+/// Most big blinds that may be in play. Sums of twice as many chips still fit into an `i32`.
+const MAX_BIG_BLINDS: f64 = 1e6;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -444,6 +447,12 @@ impl Config {
             true => Ok(()),
             false => Err(format!("{name} must be positive")),
         };
+        let countable = |chips: f64, setting: &str| match chips / self.big_blind() <= MAX_BIG_BLINDS {
+            true => Ok(()),
+            false => Err(format!(
+                "more than {MAX_BIG_BLINDS} big blinds are in play; if amounts are in chips, set `{setting}` in chips too"
+            )),
+        };
         match (&self.game, &self.spot) {
             (Some(game), None) => {
                 let n = game.stacks.len();
@@ -452,11 +461,12 @@ impl Config {
                 }
                 positive("stacks", &game.stacks)?;
                 positive("the big blind", &[game.blinds[1]])?;
-                if game.blinds[0] < 0.0 || game.blinds[0] > game.blinds[1] {
+                countable(game.stacks.iter().sum(), "blinds")?;
+                if !(0.0..=game.blinds[1]).contains(&game.blinds[0]) {
                     return Err("the small blind must be between 0 and the big blind".into());
                 }
-                if game.ante < 0.0 || game.bb_ante < 0.0 {
-                    return Err("antes cannot be negative".into());
+                if ![game.ante, game.bb_ante].iter().all(|a| a.is_finite() && *a >= 0.0) {
+                    return Err("antes must be numbers and cannot be negative".into());
                 }
                 if game.stacks.iter().any(|s| *s <= game.ante) {
                     return Err("every stack must be larger than the ante".into());
@@ -486,6 +496,7 @@ impl Config {
                 positive("stacks", &spot.stacks)?;
                 positive("the pot", &[spot.pot])?;
                 positive("the big blind", &[spot.big_blind])?;
+                countable(spot.stacks.iter().sum::<f64>() + spot.pot, "big_blind")?;
                 let board = crate::cards::parse_cards(&spot.board)?;
                 if !(3..=5).contains(&board.len()) {
                     return Err(format!("the board needs 3 to 5 cards, found {}", board.len()));
@@ -624,8 +635,24 @@ mod tests {
             "[game]\nstacks = [100, 100]\n[abstraction]\nriver = 0",
             "[game]\nstacks = [100, 100]\n[icm]\npayouts = [2, 1]\nbounties = [1]",
             "[spot]\nboard = \"AsKsQs\"\npot = 5\nstacks = [10, 10]\nranges = [\"AA\", \"KK\"]\nnames = [\"BB\", \"BB\"]",
+            "[game]\nstacks = [100, 100]\nante = nan",
+            "[game]\nstacks = [100, 100]\nbb_ante = inf",
+            "[game]\nstacks = [100, 100]\nblinds = [nan, 1]",
         ] {
             assert!(Config::from_toml(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn chips_need_a_big_blind_in_chips() {
+        let game = |blinds: &str| Config::from_toml(&format!("[game]\nstacks = [600000, 500000]\n{blinds}")).map(|_| ());
+        assert!(game("").unwrap_err().contains("`blinds`"));
+        game("blinds = [10000, 20000]").unwrap();
+        let spot = |more: &str| {
+            let cards = "board = \"AsKsQs\"\nranges = [\"AA\", \"KK\"]";
+            Config::from_toml(&format!("[spot]\n{cards}\nstacks = [400000, 400000]\npot = 300000\n{more}")).map(|_| ())
+        };
+        assert!(spot("").unwrap_err().contains("`big_blind`"));
+        spot("big_blind = 20000").unwrap();
     }
 }

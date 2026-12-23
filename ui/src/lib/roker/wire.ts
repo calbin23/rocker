@@ -165,6 +165,7 @@ export interface Entry {
   gains: Gains | null;
   job: JobInfo | null;
   error: string | null;
+  test_error: string | null; // of the last check, not of the solve
   config: Config | null; // null: the file cannot be read
 }
 
